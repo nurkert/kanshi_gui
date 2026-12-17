@@ -1,0 +1,238 @@
+#!/bin/sh
+# AppRun — entry point of the kanshi_gui AppImage.
+#
+# Starts the GUI. It also knows how to put two small programs OUTSIDE the
+# AppImage, because the GUI is only half of what this app does:
+#
+# kanshi_gui writes lines such as `exec kanshi-gui-workspaced --from-kanshi`
+# and `exec kanshi-gui-mirror …` into the kanshi config, and kanshi runs them
+# whenever a profile is applied — at login, on every hotplug, with the app
+# closed. An AppImage is mounted only while it runs, so nothing inside it
+# exists at that moment. The helpers therefore have to be copied to a place
+# on PATH that outlives the mount. That is a change to the user's home
+# directory, so it happens when asked for (--install-helpers) and never by
+# itself. Without them the GUI still works, minus the features --help names.
+set -eu
+
+VERSION='@VERSION@'
+UNIT=kanshi-gui-workspaces.service
+HELPER=kanshi-gui-workspaced
+MIRROR=kanshi-gui-mirror
+# The path the unit file carries as packaged; rewritten on install.
+PACKAGED_HELPER=/usr/lib/kanshi_gui/kanshi-gui-workspaced
+
+# From $0, not from $APPDIR: the runtime starts this file as $APPDIR/AppRun,
+# so both agree — except when the variable was inherited from ANOTHER
+# AppImage (a terminal emulator, say) and this one is run extracted.
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+self=${APPIMAGE:-$0}
+
+bundled_helper=$here/usr/lib/kanshi_gui/$HELPER
+bundled_mirror=$here/usr/bin/$MIRROR
+bundled_unit=$here/usr/lib/systemd/user/$UNIT
+
+usage() {
+  cat <<EOF
+kanshi_gui $VERSION (AppImage)
+
+  $(basename -- "$self")                     start kanshi_gui
+  $(basename -- "$self") --install-helpers   install the helpers kanshi needs
+  $(basename -- "$self") --remove-helpers    remove them again
+  $(basename -- "$self") --helper-version    say which helpers are installed
+  $(basename -- "$self") --help              this text
+
+kanshi runs \`exec $HELPER …\` and \`exec $MIRROR …\` lines from its config
+while this app is closed, so those two programs have to exist outside the
+AppImage. --install-helpers copies
+
+  $HELPER and $MIRROR
+      to \${XDG_BIN_HOME:-\$HOME/.local/bin}
+  $UNIT
+      to \${XDG_DATA_HOME:-\$HOME/.local/share}/systemd/user
+
+and enables nothing. Workspace placement, mirroring from the kanshi config and
+the lid rule need them; everything else works without. Run --install-helpers
+again after updating the AppImage.
+EOF
+}
+
+die() {
+  echo "kanshi_gui: $*" >&2
+  exit 1
+}
+
+# The install directory ends up inside a systemd unit (ExecStart=) and in a
+# sed expression. Characters that mean something to either are refused
+# instead of escaped twice over: a unit that systemd parses differently from
+# what was intended fails at the next login, far away from this message.
+check_dir() {
+  case $1 in
+    /*) ;;
+    *) die "$2 must be an absolute path, not '$1'." ;;
+  esac
+  case $1 in
+    *[[:space:]\"\'\\\$\`%\&\|\;\<\>\(\)\*\?\[\]\{\}\#\!]*)
+      die "$2 ('$1') contains a character that cannot be written into a systemd unit safely. Set XDG_BIN_HOME / XDG_DATA_HOME to a plain path and try again."
+      ;;
+  esac
+}
+
+resolve_dirs() {
+  [ -n "${HOME:-}" ] || die "HOME is not set."
+  bindir=${XDG_BIN_HOME:-$HOME/.local/bin}
+  unitdir=${XDG_DATA_HOME:-$HOME/.local/share}/systemd/user
+  check_dir "$bindir" "The helper directory"
+  check_dir "$unitdir" "The unit directory"
+}
+
+# Written next to the target and renamed over it. A plain copy onto a running
+# helper fails with "Text file busy"; a rename does not, and the helper
+# notices that its own executable was replaced and restarts into the new one.
+install_file() {
+  tmp=$2.tmp.$$
+  cp -- "$1" "$tmp"
+  chmod "$3" "$tmp"
+  mv -f -- "$tmp" "$2"
+}
+
+user_systemctl() {
+  command -v systemctl >/dev/null 2>&1 || return 0
+  # No user manager (a bare TTY, a container, ssh without lingering) is not
+  # an error: the files are in place and systemd reads them at next login.
+  systemctl --user "$@" >/dev/null 2>&1 || :
+}
+
+install_helpers() {
+  resolve_dirs
+  for f in "$bundled_helper" "$bundled_mirror" "$bundled_unit"; do
+    [ -f "$f" ] || die "this AppImage is incomplete: $f is missing."
+  done
+
+  mkdir -p -- "$bindir" "$unitdir"
+  install_file "$bundled_helper" "$bindir/$HELPER" 755
+  install_file "$bundled_mirror" "$bindir/$MIRROR" 755
+
+  tmp=$unitdir/$UNIT.tmp.$$
+  sed "s|$PACKAGED_HELPER|$bindir/$HELPER|g" "$bundled_unit" >"$tmp"
+  # Both lines, or the unit is not installed at all: a ConditionPathExists
+  # that still names /usr/lib would have systemd skip the service without a
+  # word, and an ExecStart that does would have it fail at every login.
+  for key in ConditionPathExists ExecStart; do
+    if ! grep -qxF "$key=$bindir/$HELPER" "$tmp"; then
+      rm -f -- "$tmp"
+      die "could not rewrite $key in $UNIT; nothing was enabled."
+    fi
+  done
+  chmod 644 "$tmp"
+  mv -f -- "$tmp" "$unitdir/$UNIT"
+
+  user_systemctl daemon-reload
+
+  cat <<EOF
+Installed:
+  $bindir/$HELPER
+  $bindir/$MIRROR
+  $unitdir/$UNIT
+
+Nothing was switched on. The workspace service stays off until you ask for
+it — under Workspaces in the app, or with:
+  systemctl --user enable --now $UNIT
+EOF
+
+  case ":${PATH:-}:" in
+    *":$bindir:"*) ;;
+    *)
+      cat <<EOF
+
+Note: $bindir is not on your PATH.
+kanshi starts the helpers by name, so it has to be on the PATH of the session
+kanshi runs in — for a session started by a display manager that usually means
+~/.profile or ~/.config/environment.d/, not ~/.bashrc.
+EOF
+      ;;
+  esac
+}
+
+remove_helpers() {
+  resolve_dirs
+  # First, while the unit file still exists: afterwards systemd no longer
+  # knows which symlink to remove. Ignored when it fails — it also fails when
+  # the service was simply never enabled.
+  #
+  # Only when the unit is the one installed from here. Units in the home
+  # directory win over /usr/lib, so if this file exists it is the one systemd
+  # runs; if it does not, a service of the same name belongs to a .deb or
+  # .rpm, and removing helpers that were never installed must not stop it.
+  if [ -f "$unitdir/$UNIT" ]; then
+    user_systemctl disable --now "$UNIT"
+  fi
+  rm -f -- "$bindir/$HELPER" "$bindir/$MIRROR" "$unitdir/$UNIT"
+  user_systemctl daemon-reload
+  cat <<EOF
+Removed (if they were there):
+  $bindir/$HELPER
+  $bindir/$MIRROR
+  $unitdir/$UNIT
+EOF
+}
+
+# cksum, not cmp: cmp is part of diffutils, which a minimal Fedora does not
+# install, and a comparison that cannot run would call current helpers stale
+# at every start. cksum comes with coreutils and with busybox.
+same_file() {
+  [ -f "$1" ] && [ -f "$2" ] && [ "$(cksum <"$1")" = "$(cksum <"$2")" ]
+}
+
+# "current", "outdated" or "missing" — by comparing the files themselves, so
+# there is no version stamp that could go stale or be lost.
+helper_state() {
+  if [ ! -e "$bindir/$HELPER" ]; then
+    echo missing
+  elif same_file "$bundled_helper" "$bindir/$HELPER" && same_file "$bundled_mirror" "$bindir/$MIRROR"; then
+    echo current
+  else
+    echo outdated
+  fi
+}
+
+helper_version() {
+  resolve_dirs
+  echo "kanshi_gui $VERSION (AppImage)"
+  case $(helper_state) in
+    current) echo "helpers: installed in $bindir, same as in this AppImage" ;;
+    outdated) echo "helpers: installed in $bindir, but from another version — run --install-helpers to update them" ;;
+    *) echo "helpers: not installed — run --install-helpers if you want workspace placement, config mirrors or the lid rule" ;;
+  esac
+}
+
+case ${1:-} in
+  --install-helpers)
+    install_helpers
+    ;;
+  --remove-helpers)
+    remove_helpers
+    ;;
+  --helper-version)
+    helper_version
+    ;;
+  --help | -h)
+    usage
+    ;;
+  *)
+    # An updated AppImage next to helpers from the old one is the one state
+    # nothing else reports: the GUI finds the helpers on PATH and assumes they
+    # are its own. Said on stderr and nothing more — replacing files in the
+    # home directory unasked is not this script's call.
+    if [ -n "${HOME:-}" ]; then
+      bindir=${XDG_BIN_HOME:-$HOME/.local/bin}
+      if [ "$(helper_state)" = outdated ]; then
+        echo "kanshi_gui: the helpers in $bindir are from another version; run '$(basename -- "$self") --install-helpers' to update them." >&2
+      fi
+    fi
+    # Deliberately no PATH change: with the AppImage's own usr/bin on PATH the
+    # GUI would find the helpers, conclude they are installed, and write exec
+    # lines into the kanshi config that kanshi — outside this mount — cannot
+    # run.
+    exec "$here/usr/lib/kanshi_gui/kanshi_gui" "$@"
+    ;;
+esac

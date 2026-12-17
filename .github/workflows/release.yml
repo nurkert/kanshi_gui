@@ -1,26 +1,86 @@
-name: Build and Release Debian Packages
+name: Build and Release Packages
 
 # Releases are cut from an annotated tag, never from a branch push. Before
 # v2.0 this workflow ran on every push to main, so an unreviewed commit —
 # and, because no CI gate existed, an untested one — published a .deb and
 # moved the "latest" release. Tagging makes publishing a deliberate act.
+#
+# Started by hand from a branch (workflow_dispatch) it is a DRY RUN: both
+# architectures are built, packaged and installed on Debian, Fedora and
+# openSUSE, and nothing is published. That is the only way to see the arm64
+# half of this pipeline work before a tag depends on it — ci.yml builds amd64
+# only, and arm64 cannot be built on a developer's x86 machine.
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
 
+# Read-only by default; the one job that publishes asks for more.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  # First, and cheap: a tag that does not match pubspec.yaml used to be
+  # noticed by the release job, after two fifteen-minute builds. The answer is
+  # known in seconds.
+  verify:
+    name: Check tag against pubspec.yaml
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.value }}
+      publish: ${{ steps.version.outputs.publish }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # The tag is the source of truth for what gets published; pubspec.yaml
+      # is the source of truth for what got built. If they disagree, the
+      # release would advertise a version the binaries do not carry, so fail
+      # loudly instead of publishing a mislabelled artifact.
+      - name: Determine and verify version
+        id: version
+        run: |
+          version=$(awk -F': ' '/^version:/{print $2}' pubspec.yaml)
+          echo "pubspec version: $version"
+          echo "ref:             $GITHUB_REF_TYPE $GITHUB_REF_NAME"
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+              echo "::error::Tag '$GITHUB_REF_NAME' does not match pubspec.yaml version '$version' (expected 'v$version')."
+              exit 1
+            fi
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Dry run from '$GITHUB_REF_NAME': packages are built and tested, nothing is published."
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+
+      # package.sh refuses a version it cannot turn into file names and an
+      # rpm Version/Release. Asked here, where it costs nothing, rather than
+      # at the end of the build.
+      - name: Check that the version can be packaged
+        run: scripts/package.sh --arch amd64 --formats deb,rpm,appimage,tar --list-artifacts
+
+      # A warning, not an error: the release job falls back to a placeholder
+      # text, as it always has. But the release page is the one place a user
+      # checks before upgrading, so say so while it can still be fixed.
+      - name: Check for a CHANGELOG.md section
+        run: |
+          version="${{ steps.version.outputs.value }}"
+          if ! grep -qx "## ${version%%+*}" CHANGELOG.md; then
+            echo "::warning::CHANGELOG.md has no '## ${version%%+*}' section; the release notes would be a placeholder."
+          fi
+
   build:
-    name: Build ${{ matrix.arch }} package
+    name: Build ${{ matrix.arch }} packages
+    needs: verify
     runs-on: ${{ matrix.runner }}
     # Build inside Debian Bullseye so the resulting binaries link against
-    # glibc 2.31 — that makes the .deb run on Pi OS Bullseye, Debian 11,
+    # glibc 2.31 — that makes the packages run on Pi OS Bullseye, Debian 11,
     # Ubuntu 20.04 and anything newer. Without this the runner's glibc
     # (2.35 on ubuntu-22.04-arm, 2.39 on ubuntu-latest) leaks into the
-    # binary and breaks installs on older arm64 boards.
+    # binary and breaks installs on older arm64 boards. It is also what makes
+    # the AppImage and the tarball portable at all: they carry no glibc.
     container: debian:bullseye-slim
     strategy:
       fail-fast: false
@@ -38,6 +98,9 @@ jobs:
       # the release job needs both architectures, and `allowUpdates: false`
       # means a tag that failed cannot be re-published — it has to be
       # abandoned and the version bumped. That is what happened to 2.1.5+49.
+      #
+      # ci.yml carries a copy of this step (it has to run before the checkout,
+      # so it cannot live in a script in the repository). Change both.
       - name: Bootstrap container tools
         run: |
           # Bullseye left LTS on 2026-08-31, and its security repository has
@@ -69,17 +132,10 @@ jobs:
       - name: Mark workspace safe for git
         run: git config --global --add safe.directory '*'
 
+      # The list lives in a script because ci.yml installs the same one on
+      # every push: a package missing here shows up there first.
       - name: Install build dependencies
-        run: |
-          for attempt in 1 2 3; do
-            apt-get install -y --no-install-recommends \
-              clang cmake ninja-build pkg-config \
-              libgtk-3-dev liblzma-dev dpkg-dev libstdc++-10-dev && exit 0
-            echo "attempt $attempt failed, retrying in 15s" >&2
-            apt-get update || true
-            sleep 15
-          done
-          exit 1
+        run: scripts/ci_install_build_deps.sh
 
       - name: Install Flutter
         run: |
@@ -91,14 +147,28 @@ jobs:
       - name: Flutter pub get
         run: flutter pub get
 
-      - name: Build Debian package
-        run: scripts/build_deb.sh --arch ${{ matrix.arch }}
+      # All four formats, named: with an explicit list a missing tool is an
+      # error, where the default would quietly build what it can.
+      - name: Build packages
+        run: scripts/package.sh --arch ${{ matrix.arch }} --formats deb,rpm,appimage,tar
 
-      - name: Upload package artifact
+      # Nothing below touches the network or installs a system package, so it
+      # cannot fail for a reason other than a broken artifact — which is the
+      # one failure a tag build should stop for. `static` reads the package
+      # headers and file lists; the other two run the AppImage and the
+      # tarball's install.sh for real, in temporary directories, on this
+      # architecture and on this container's glibc 2.31.
+      - name: Check the packages
+        run: |
+          scripts/smoke_test.sh static build/dist
+          scripts/smoke_test.sh appimage build/dist
+          scripts/smoke_test.sh tarball build/dist
+
+      - name: Upload package artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: deb-${{ matrix.arch }}
-          path: build/kanshi-gui_*_${{ matrix.arch }}.deb
+          name: packages-${{ matrix.arch }}
+          path: build/dist/*
           # The default is `warn`: a glob that matches nothing produces a
           # green step, and the release job then publishes a "latest" release
           # with no package in it. Since allowUpdates is false, that empty
@@ -106,44 +176,111 @@ jobs:
           # have to be burned. Fail here instead.
           if-no-files-found: error
 
-  release:
-    name: Create GitHub release
-    needs: build
-    runs-on: ubuntu-latest
+  # Dry runs only. On a tag these installs would add three container pulls
+  # and three distribution mirrors to the list of things whose bad day costs a
+  # version number — and they would tell nothing new: ci.yml has run the same
+  # tests on the same commit. In a dry run they are the point, above all for
+  # arm64, which no other workflow builds.
+  install-test:
+    name: Install ${{ matrix.test.mode }} on ${{ matrix.target.arch }}
+    needs: [verify, build]
+    if: needs.verify.outputs.publish != 'true'
+    runs-on: ${{ matrix.target.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-22.04-arm
+        test:
+          - mode: deb
+            image: debian:stable-slim
+          - mode: rpm-dnf
+            image: fedora:latest
+          - mode: rpm-zypper
+            image: opensuse/tumbleweed
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # The tag is the source of truth for what gets published; pubspec.yaml
-      # is the source of truth for what got built. If they disagree, the
-      # release would advertise a version the binaries do not carry, so fail
-      # loudly instead of publishing a mislabelled artifact.
-      - name: Determine and verify version
-        id: version
-        run: |
-          version=$(awk -F': ' '/^version:/{print $2}' pubspec.yaml)
-          tag="${GITHUB_REF_NAME}"
-          echo "pubspec version: $version"
-          echo "tag:             $tag"
-          if [ "$tag" != "v$version" ]; then
-            echo "::error::Tag '$tag' does not match pubspec.yaml version '$version' (expected 'v$version')."
-            exit 1
-          fi
-          echo "value=$version" >> "$GITHUB_OUTPUT"
+      - name: Download packages
+        uses: actions/download-artifact@v4
+        with:
+          name: packages-${{ matrix.target.arch }}
+          path: build/dist
 
+      - name: Install, check, remove
+        run: scripts/smoke_test.sh in-docker "${{ matrix.test.image }}" "${{ matrix.test.mode }}" build/dist
+
+  release:
+    name: Create GitHub release
+    needs: [verify, build]
+    if: needs.verify.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # One directory per architecture, not merged: each carries its own
+      # SHA256SUMS, written on the machine that built the files.
       - name: Download artifacts
         uses: actions/download-artifact@v4
         with:
-          pattern: deb-*
-          merge-multiple: true
-          path: dist
+          pattern: packages-*
+          path: artifacts
+
+      # The sums are checked against what arrived before they are published
+      # as the truth, then merged into the one file a user downloads. The
+      # count is asserted because a release with a format or an architecture
+      # missing looks complete on the page, and cannot be completed later.
+      - name: Verify and collect artifacts
+        run: |
+          mkdir dist
+          for dir in artifacts/packages-amd64 artifacts/packages-arm64; do
+            (cd "$dir" && sha256sum -c SHA256SUMS)
+            cat "$dir/SHA256SUMS" >> dist/SHA256SUMS.all
+            rm "$dir/SHA256SUMS"
+            mv "$dir"/* dist/
+          done
+          LC_ALL=C sort -k2 dist/SHA256SUMS.all > dist/SHA256SUMS
+          rm dist/SHA256SUMS.all
+          (cd dist && sha256sum -c SHA256SUMS)
+          for pattern in 'kanshi-gui_*_amd64.deb' 'kanshi-gui_*_arm64.deb' \
+            'kanshi-gui-*.x86_64.rpm' 'kanshi-gui-*.aarch64.rpm' \
+            'kanshi-gui-*-x86_64.AppImage' 'kanshi-gui-*-aarch64.AppImage' \
+            'kanshi-gui-*-linux-x86_64.tar.gz' 'kanshi-gui-*-linux-aarch64.tar.gz'; do
+            count=$(find dist -maxdepth 1 -type f -name "$pattern" | wc -l)
+            if [ "$count" -ne 1 ]; then
+              echo "::error::Expected exactly one '$pattern' to publish, found $count."
+              exit 1
+            fi
+          done
+          ls -l dist
+
+      # For the AUR package kanshi-gui-bin: the template with this release's
+      # version and tarball checksums filled in. A convenience, so it is not
+      # allowed to cost a release — if the script fails, the release goes out
+      # without the file instead of not going out. ci.yml runs the same
+      # script on every push, which is where it is supposed to break.
+      - name: Write the AUR PKGBUILD
+        run: |
+          if scripts/make_pkgbuild.sh dist > PKGBUILD.new && bash -n PKGBUILD.new; then
+            mv PKGBUILD.new dist/PKGBUILD
+            (cd dist && sha256sum PKGBUILD >> SHA256SUMS && sha256sum -c SHA256SUMS)
+          else
+            echo "::warning::Could not generate the AUR PKGBUILD; the release goes out without it."
+          fi
 
       # The release page used to go out with an empty body, so the one place
       # a user checks before upgrading said nothing about what changed — and
       # 2.0.1 in particular exists to tell them 2.0.0 was unusable.
       - name: Extract release notes from CHANGELOG.md
         run: |
-          version="${{ steps.version.outputs.value }}"
+          version="${{ needs.verify.outputs.version }}"
           # The heading carries the marketing version only ("## 2.0.1"), while
           # the tag carries the build number too ("v2.0.1+41").
           heading="${version%%+*}"
@@ -160,9 +297,11 @@ jobs:
       - name: Create release
         uses: ncipollo/release-action@v1
         with:
-          tag: v${{ steps.version.outputs.value }}
-          name: v${{ steps.version.outputs.value }}
-          artifacts: dist/*.deb
+          tag: v${{ needs.verify.outputs.version }}
+          name: v${{ needs.verify.outputs.version }}
+          # The .deb keeps its name, kanshi-gui_<version>_<arch>.deb: the APT
+          # repository at apt.nurkert.de picks it up from here by that name.
+          artifacts: dist/*
           artifactErrorsFailBuild: true
           bodyFile: RELEASE_NOTES.md
           # No allowUpdates: re-running against an existing release used to

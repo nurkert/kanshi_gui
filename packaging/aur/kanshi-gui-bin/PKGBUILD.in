@@ -1,0 +1,45 @@
+# Maintainer: nurkert <https://github.com/nurkert>
+#
+# kanshi-gui-bin — kanshi_gui from the release tarball, for the AUR.
+#
+# This file is a template. scripts/make_pkgbuild.sh fills in the version and
+# the two checksums from a finished build, and the release job attaches the
+# result to the release as "PKGBUILD". Nothing here publishes to the AUR:
+# that stays a `git push` to aur.archlinux.org by a person.
+
+pkgname=kanshi-gui-bin
+pkgver=@VERSION@
+pkgrel=1
+# The build number of the release; it is part of the tag (v2.4.1+63) and so
+# of the download URL, but not of the file names.
+_build=@BUILD@
+pkgdesc="A simple GUI for kanshi: create, edit and switch Wayland output profiles"
+arch=('x86_64' 'aarch64')
+url="https://github.com/nurkert/kanshi_gui"
+license=('GPL-3.0-or-later')
+depends=('kanshi' 'gtk3')
+optdepends=(
+  'sway: mirroring, identify banners, workspace placement, lid rule'
+  'wl-mirror: mirror one screen onto another'
+  'wlr-randr: live changes on other wlroots compositors'
+)
+provides=('kanshi-gui')
+conflicts=('kanshi-gui')
+# !strip is not a preference. `dart compile exe` appends its snapshot to the
+# end of the ELF file and strip removes it: kanshi-gui-workspaced would then
+# start as a Dart runtime with no program in it.
+options=('!strip' '!debug')
+# %2B is the "+" of the tag.
+source_x86_64=("https://github.com/nurkert/kanshi_gui/releases/download/v${pkgver}%2B${_build}/kanshi-gui-${pkgver}-linux-x86_64.tar.gz")
+source_aarch64=("https://github.com/nurkert/kanshi_gui/releases/download/v${pkgver}%2B${_build}/kanshi-gui-${pkgver}-linux-aarch64.tar.gz")
+sha256sums_x86_64=('@SHA256_X86_64@')
+sha256sums_aarch64=('@SHA256_AARCH64@')
+
+package() {
+  cd "kanshi-gui-${pkgver}"
+  # The tarball's own installer, so this package cannot disagree with the
+  # .deb and the .rpm about which files there are. It installs the systemd
+  # user unit and enables nothing.
+  DESTDIR="$pkgdir" PREFIX=/usr ./install.sh
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

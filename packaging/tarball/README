@@ -1,0 +1,47 @@
+kanshi_gui @VERSION@ — a GUI for kanshi (Wayland output profiles)
+https://github.com/nurkert/kanshi_gui
+
+This archive is the distribution-independent build: the same files the .deb
+and the .rpm install, with a script that puts them under a prefix of your
+choice. If your distribution uses apt, dnf or zypper, the .deb / .rpm from the
+same release page is the better choice — it pulls in the dependencies and is
+removed by the package manager.
+
+Install
+  sudo ./install.sh                     into /usr/local
+  PREFIX="$HOME/.local" ./install.sh    into your home directory, no root
+
+Uninstall (same PREFIX as the installation)
+  sudo ./uninstall.sh
+  PREFIX="$HOME/.local" ./uninstall.sh
+
+Needs
+  kanshi          the daemon this app writes profiles for
+  GTK 3           libgtk-3.so.0 and what it depends on; every desktop has it
+  glibc 2.31+     Debian 11, Ubuntu 20.04, or anything newer
+
+Optional
+  sway            mirroring, identify banners, workspace placement, lid rule
+  wl-mirror       mirroring one screen onto another
+  wlr-randr       live changes on other wlroots compositors (Hyprland, niri, …)
+
+What gets installed, under PREFIX
+  bin/kanshi_gui                  the app
+  bin/kanshi-gui-workspaced       workspace helper; kanshi runs it from its
+  bin/kanshi-gui-mirror           config, so PREFIX/bin must be on the PATH
+                                  of your session
+  lib/kanshi_gui/                 the Flutter bundle
+  lib/systemd/user/kanshi-gui-workspaces.service
+                                  optional user service, installed switched
+                                  off; nothing is enabled for you. With
+                                  PREFIX=~/.local it goes to
+                                  share/systemd/user/, where systemd looks
+  share/applications/, share/icons/, share/pixmaps/
+                                  menu entry and icon
+
+The paths inside the launchers, the menu entry and the service file are
+rewritten for your PREFIX. systemd only looks for user units below /usr,
+/usr/local and in your home directory; for any other prefix install.sh tells
+you how to make the service known.
+
+License: GPL-3.0-or-later, see LICENSE.

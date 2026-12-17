@@ -1,0 +1,126 @@
+# kanshi-gui.spec.in — filled in and built by scripts/package.sh.
+#
+# This spec compiles nothing. The Flutter bundle and the workspace helper are
+# built once, staged under build/stage/<arch>/usr, and every package format is
+# a wrapper around that one tree; the install section copies it. The package is built in
+# the release container (Debian bullseye, for its glibc 2.31) by Debian's
+# rpmbuild, and has to install on Fedora and openSUSE alike — which is what
+# most of the settings below are about.
+
+# rpmbuild's post-install pass strips every binary it finds. `dart compile
+# exe` appends its snapshot to the end of the ELF file, and strip removes it:
+# the helper would then start as a bare Dart runtime with no program in it.
+# The pass also compresses and rewrites things this package has no use for,
+# so it goes as a whole.
+%global __os_install_post %{nil}
+%global debug_package %{nil}
+
+# /usr/lib/.build-id/xx/yyyy links are keyed by the binary's build id. Every
+# Flutter app built with the same SDK ships the same libflutter_linux_gtk.so,
+# so two unrelated Flutter rpms would own the same link and refuse to be
+# installed next to each other.
+%global _build_id_links none
+
+# Debian's rpm and Fedora's disagree about the defaults. xz payload and
+# sha256 file digests are read by every rpm since RHEL 6; MD5 digests are
+# rejected on systems in FIPS mode.
+%global _binary_payload w6.xzdio
+%global _binary_filedigest_algorithm 8
+
+# Fedora's rpm wants to date the build from a changelog section this spec
+# does not have, and says so in a warning on every build.
+%global source_date_epoch_from_changelog 0
+
+Name:           kanshi-gui
+Version:        @VERSION@
+Release:        @RELEASE@
+Summary:        A simple GUI for kanshi
+# lib/main.dart: "either version 3 of the License, or (at your option) any
+# later version".
+License:        GPL-3.0-or-later
+URL:            https://github.com/nurkert/kanshi_gui
+Group:          Applications/System
+Vendor:         nurkert
+Packager:       nurkert
+
+# The automatic generator is off for two reasons. It would PROVIDE
+# libflutter_linux_gtk.so and libapp.so to the whole system, as if another
+# package could link against them. And what it requires depends on the rpm
+# that runs it — here Debian's.
+#
+# The requirements are still sonames, not package names: gtk3 on Fedora is
+# libgtk-3-0 on openSUSE, but both provide "libgtk-3.so.0()(64bit)".
+# scripts/package.sh reads them from the NEEDED entries of the shipped ELF
+# files and puts them where the placeholder is.
+AutoReqProv:    no
+Requires:       kanshi
+Requires:       /bin/sh
+@ELF_REQUIRES@
+Recommends:     sway
+Recommends:     wl-mirror
+Recommends:     wlr-randr
+
+# About the scriptlets further down: they refresh the desktop database and
+# the icon cache, and that is all. The user unit is installed and never
+# enabled — no systemd_user_post macro, no preset. A package that starts
+# rearranging a stranger's workspaces the moment it is installed is what got
+# this app uninstalled once; the switch lives in the app, per user.
+
+%description
+A Flutter-based GUI to create, edit and switch kanshi monitor profiles.
+
+Includes an optional per-user helper service that keeps sway workspaces on
+the screens you assigned them to, at login and on every hotplug. It is
+installed switched off; turn it on under Workspaces in the app.
+
+%prep
+# Nothing to unpack: see the top of this file.
+
+%build
+# Nothing to build.
+
+%install
+rm -rf "%{buildroot}"
+mkdir -p "%{buildroot}/usr/share/licenses/%{name}"
+cp -a "%{kg_stage}/usr/." "%{buildroot}/usr/"
+install -m 644 "%{kg_license}" "%{buildroot}/usr/share/licenses/%{name}/LICENSE"
+
+%post
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database -q /usr/share/applications || :
+fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+  gtk-update-icon-cache -q /usr/share/icons/hicolor || :
+fi
+exit 0
+
+%postun
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database -q /usr/share/applications || :
+fi
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+  gtk-update-icon-cache -q /usr/share/icons/hicolor || :
+fi
+exit 0
+
+%files
+# Every path is listed by hand, and that is deliberate: rpmbuild fails on a
+# file in the tree that is not named here. A file added to the staged tree
+# and forgotten in one of the formats shows up as a red CI run instead of as
+# a bug report from another distribution.
+#
+# /usr/lib, not the libdir macro: on Fedora and openSUSE that is /usr/lib64,
+# but the launcher scripts, the desktop file and the unit carry /usr/lib
+# paths, and the app looks for the unit in /usr/lib/systemd/user — which is
+# where systemd wants user units on every distribution, lib64 or not.
+%defattr(-,root,root,-)
+%dir /usr/share/licenses/%{name}
+%license /usr/share/licenses/%{name}/LICENSE
+/usr/bin/kanshi_gui
+/usr/bin/kanshi-gui-workspaced
+/usr/bin/kanshi-gui-mirror
+/usr/lib/kanshi_gui
+/usr/lib/systemd/user/kanshi-gui-workspaces.service
+/usr/share/applications/kanshi_gui.desktop
+/usr/share/pixmaps/kanshi_gui.png
+/usr/share/icons/hicolor/512x512/apps/kanshi_gui.png
