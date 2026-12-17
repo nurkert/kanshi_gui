@@ -239,6 +239,59 @@ class _AdvancedSheetState extends State<AdvancedSheet> {
                   ),
                 ),
               ],
+              const SizedBox(height: Sp.x4),
+              // What kanshi does at a desk nobody set up. Both are profiles
+              // the app derives and writes after the user's own, so every
+              // setup made here wins over them.
+              _row(
+                c,
+                label: 'Unknown desks',
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      dense: true,
+                      title: Text('A screen on its own always comes on',
+                          style: T.body.copyWith(color: c.textPrimary)),
+                      value: s.screenAloneComesOn,
+                      onChanged: (on) {
+                        s.screenAloneComesOn = on;
+                        _persist();
+                        unawaited(
+                            widget.controller.refreshGeneratedProfiles());
+                      },
+                    ),
+                    Text(
+                      'A laptop screen that a docked setup switches off '
+                      'comes back when the dock goes.',
+                      style: T.caption.copyWith(color: c.textSecondary),
+                    ),
+                    if (widget.controller.supportsNewScreenQuestion) ...[
+                      const SizedBox(height: Sp.x2),
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        title: Text('Ask about a screen I have not set up',
+                            style: T.body.copyWith(color: c.textPrimary)),
+                        value: s.asksAboutNewScreen,
+                        onChanged: (on) {
+                          s.asksAboutNewScreen = on;
+                          _persist();
+                          unawaited(
+                              widget.controller.refreshGeneratedProfiles());
+                        },
+                      ),
+                      Text(
+                        'One notification when a new screen joins screens '
+                        'you have set up: mirror or extend. The answer is '
+                        'kept as a setup, and nothing changes without one.',
+                        style: T.caption.copyWith(color: c.textSecondary),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
               const Divider(height: Sp.x8),
               _row(
                 c,
@@ -286,6 +339,21 @@ class _AdvancedSheetState extends State<AdvancedSheet> {
                 'redock. kanshi applies it, with or without this window open.',
                 style: T.caption.copyWith(color: c.textSecondary),
               ),
+              // Said once, quietly, and only where it applies: Sway Things
+              // is for sway alone, and on every other compositor this app
+              // is still the tool.
+              if (widget.controller.supportsWorkspaceManagement) ...[
+                const SizedBox(height: Sp.x4),
+                Text('What comes next',
+                    style: T.label.copyWith(color: c.textPrimary)),
+                const SizedBox(height: Sp.x2),
+                SelectableText(
+                  'kanshi_gui keeps working and keeps getting fixes. New '
+                  'work on screens under sway happens in Sway Things, a '
+                  'settings app for sway: sway-things.org',
+                  style: T.caption.copyWith(color: c.textSecondary),
+                ),
+              ],
             ],
           ),
         ),

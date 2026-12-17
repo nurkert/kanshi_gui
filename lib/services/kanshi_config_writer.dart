@@ -1,5 +1,7 @@
+import 'package:kanshi_gui/domain/generated_profiles.dart';
 import 'package:kanshi_gui/domain/mirror_geometry.dart';
 import 'package:kanshi_gui/domain/output_identity.dart';
+import 'package:kanshi_gui/domain/workspace_declared.dart';
 import 'package:kanshi_gui/domain/workspace_layout.dart';
 import 'package:kanshi_gui/domain/workspace_plan.dart';
 import 'package:kanshi_gui/models/monitor_mode.dart';
@@ -76,6 +78,19 @@ class KanshiWriteOptions {
   /// The command [useLidHelper] writes. Plain words only.
   static const lidHelperCommand = 'kanshi-gui-workspaced --lid';
 
+  /// Write a fallback profile for every screen alone, so a screen a setup
+  /// switches off comes back on when it is the only one left. See
+  /// lib/domain/generated_profiles.dart. On unless the user switched it off:
+  /// it applies to every compositor and needs nothing installed.
+  final bool screenAloneComesOn;
+
+  /// Write, for every setup, a profile that kanshi matches with one screen
+  /// more and that starts the helper to ask — mirror or extend. Only where
+  /// the helper is installed, the compositor is sway, and the user has not
+  /// switched it off; a profile that names a program the machine does not
+  /// have would only log an error on every unknown screen.
+  final bool askAboutNewScreen;
+
   const KanshiWriteOptions({
     this.injectSwayWorkspaceExec = false,
     this.writeCurrentProfileMarker = false,
@@ -86,6 +101,8 @@ class KanshiWriteOptions {
     this.useMirrorLauncher = false,
     this.useWorkspaceHelper = false,
     this.useLidHelper = false,
+    this.screenAloneComesOn = false,
+    this.askAboutNewScreen = false,
   });
 
   KanshiWriteOptions copyWith({
@@ -98,6 +115,8 @@ class KanshiWriteOptions {
     bool? useMirrorLauncher,
     bool? useWorkspaceHelper,
     bool? useLidHelper,
+    bool? screenAloneComesOn,
+    bool? askAboutNewScreen,
   }) {
     return KanshiWriteOptions(
       injectSwayWorkspaceExec:
@@ -113,6 +132,8 @@ class KanshiWriteOptions {
       useMirrorLauncher: useMirrorLauncher ?? this.useMirrorLauncher,
       useWorkspaceHelper: useWorkspaceHelper ?? this.useWorkspaceHelper,
       useLidHelper: useLidHelper ?? this.useLidHelper,
+      screenAloneComesOn: screenAloneComesOn ?? this.screenAloneComesOn,
+      askAboutNewScreen: askAboutNewScreen ?? this.askAboutNewScreen,
     );
   }
 
@@ -164,9 +185,21 @@ class KanshiConfigWriter {
   static const transformConventionMarker =
       '# kanshi_gui:transform wlr-output-management';
 
+  /// [among] are all the setups there are, when [profiles] is only some of
+  /// them: the save renders one block at a time and puts each into the
+  /// existing file, and the fixed workspace lists have to span every setup
+  /// all the same ([workspaceHomes]). Rendered one at a time without it, each
+  /// block named only its own screens — the shape sway keeps forever after
+  /// the first dock.
+  ///
+  /// [withGenerated] appends the generated section
+  /// ([renderGeneratedProfiles]). Off for a single block; the save puts the
+  /// section at the end of the whole file itself.
   static String render(
     List<Profile> profiles, {
     KanshiWriteOptions options = KanshiWriteOptions.neutral,
+    List<Profile>? among,
+    bool withGenerated = false,
   }) {
     final buffer = StringBuffer();
     // Worked out once, from ALL the setups, and written identically into
@@ -176,7 +209,7 @@ class KanshiConfigWriter {
     // dock. See [workspaceHomes].
     final homes = options.injectSwayWorkspaceExec
         ? workspaceHomes(
-            profiles: profiles,
+            profiles: among ?? profiles,
             distribution: options.workspaceDistribution,
             followProfileMap: options.followProfileWorkspaceMap,
           )
@@ -185,7 +218,27 @@ class KanshiConfigWriter {
       if (profile.monitors.isEmpty) continue;
       _renderProfile(buffer, profile, options, homes);
     }
+    if (withGenerated) buffer.write(generated(among ?? profiles, options));
     return buffer.toString();
+  }
+
+  /// The generated section for [profiles] under [options]; empty when both
+  /// kinds are off or there is nothing to generate.
+  static String generated(List<Profile> profiles, KanshiWriteOptions options) =>
+      renderGeneratedProfiles(
+        profiles,
+        alone: options.screenAloneComesOn,
+        askNewScreen: options.askAboutNewScreen,
+      );
+
+  /// How a profile's comment block names the rule. See
+  /// [placementCommentLines].
+  static String _placementRule(KanshiWriteOptions options, bool followsMap) {
+    if (followsMap) return 'as arranged in kanshi_gui';
+    return switch (options.workspaceDistribution) {
+      WorkspaceDistribution.interleaved => 'round robin, left to right',
+      WorkspaceDistribution.grouped => 'a block per screen, left to right',
+    };
   }
 
   static void _renderProfile(
@@ -418,43 +471,59 @@ class KanshiConfigWriter {
           buffer.writeln("    # kanshi_gui:ws '$entry'='${saved[entry]}'");
         }
       }
-      // One `exec` per binding, and criteria chosen for a shell rather than
-      // for kanshi's own parser. Both of those are corrections.
-      //
-      // This used to be a single `exec swaymsg "…"` holding all nine bindings
-      // joined with `; `, plus a focus-and-move pass. kanshi 1.9 hands that
-      // line to `/bin/sh` after re-escaping only whitespace and quotes, so the
-      // semicolons separated shell commands: workspace 1 was bound and the
-      // other eight were looked up as programs. And where a display's EDID
-      // carried a bracket, the shell refused the whole line with a syntax
-      // error and NOTHING was bound at all. Four releases of this feature
-      // never did anything on a machine with kanshi 1.9.
-      //
-      // The focus-and-move half is gone from the config with it: it cannot be
-      // expressed without a separator, it is the visible half, and both the
-      // app and the helper service already do it properly over the IPC socket
-      // where no shell is involved. What belongs in the file is the quiet half
-      // — where each workspace lives — and that is what survives a cold boot.
-      //
-      // And every binding names every screen the workspace could live on
-      // rather than the one this setup uses, because sway keeps only the
-      // first binding it is given in a session: written per-setup, docking a
-      // laptop left all nine workspaces pinned to the built-in panel for the
-      // rest of the session, whatever the file said. See [workspaceHomes].
-      final execs = buildWorkspaceConfigExecs(homes);
-      for (final line in execs) {
-        buffer.writeln('    exec $line');
+      // What the workspaces come to for this setup, in words. For people:
+      // nothing reads these lines back, and a save replaces them. Written
+      // above whatever carries the placement out, so the file shows what is
+      // set whichever way it is done.
+      final placed = resolveWorkspaceMap(
+        ranked,
+        distribution: options.workspaceDistribution,
+        learned: options.followProfileWorkspaceMap ? saved : null,
+      );
+      for (final line in placementCommentLines(
+        rule: _placementRule(
+            options, options.followProfileWorkspaceMap && saved != null),
+        map: placed,
+        screens: [for (final entry in ranked) entry.id],
+        label: (id) => (criteria[id] ?? OutputCriteria.connector(id)).value,
+      )) {
+        buffer.writeln('    $line');
       }
-      // The bindings above say where a workspace is BORN; nothing in a config
-      // line can move one that is already open, because that needs a focus
-      // walk that sway only runs in order when it arrives as one command —
-      // and a shell-safe line cannot spell every screen's name. The helper
-      // talks to sway's socket, where no shell is involved, and kanshi starts
-      // it at the one moment the screens are known to be settled. The
-      // bindings stay: they are what still works if the helper is removed.
       if (options.useWorkspaceHelper) {
+        // One line. kanshi runs it once the compositor has confirmed every
+        // output of the profile, and the helper does the rest over sway's
+        // socket, where no shell is involved: it declares each workspace for
+        // the screens that are on, moves the open ones that stand elsewhere,
+        // and reloads sway when an older declaration would still lead one to
+        // the wrong screen. See lib/domain/workspace_declared.dart.
+        //
+        // The `exec swaymsg workspace N output …` lines this used to stand
+        // beside are gone with it, and that is not tidiness. sway only ever
+        // appends to a workspace's list of screens, and kanshi ran those
+        // lines in parallel with the helper on every profile it applied — so
+        // sway's lists held entries the helper had never noted, and it could
+        // not tell when they led a workspace astray.
         buffer.writeln(
             '    exec ${KanshiWriteOptions.workspaceHelperCommand}');
+      } else {
+        // Without the helper nothing runs after kanshi, so the file has to
+        // carry the placement itself: one `exec` per binding, and criteria
+        // chosen for a shell rather than for kanshi's own parser.
+        //
+        // One per line because kanshi 1.9 hands each line to `/bin/sh` after
+        // re-escaping only whitespace and quotes: a `;` between commands was
+        // a shell separator, workspace 1 was bound and the other eight were
+        // looked up as programs. And every binding names every screen the
+        // workspace could live on across ALL setups rather than the one this
+        // setup uses, because sway keeps the first binding it is given in a
+        // session and nothing here could correct it. See [workspaceHomes].
+        //
+        // These lines only say where a workspace is BORN. Moving one that is
+        // open needs a focus walk, which the app does while it is open.
+        final execs = buildWorkspaceConfigExecs(homes);
+        for (final line in execs) {
+          buffer.writeln('    exec $line');
+        }
       }
     }
     if (options.useLidHelper &&

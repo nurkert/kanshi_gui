@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:kanshi_gui/domain/generated_profiles.dart';
 import 'package:kanshi_gui/domain/kanshi/kanshi_document.dart';
 import 'package:kanshi_gui/domain/kanshi/scfg.dart';
 import 'package:kanshi_gui/models/profiles.dart';
@@ -200,7 +201,32 @@ class ConfigService {
         }
       }
       close();
-      return want ? helperBlocks < bindingBlocks : helperBlocks > 0;
+      // Switched on, the helper line stands INSTEAD of the bindings since
+      // 2.5.0: a file that still has bindings predates that, whether or not
+      // it has the line beside them.
+      return want ? bindingBlocks > 0 : helperBlocks > 0;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Whether the generated section of the file — a screen alone, one screen
+  /// more — is not what [writeOptions] would write for [profiles] now.
+  ///
+  /// It is missing after an upgrade, and out of date when the helper was
+  /// installed or removed, or a setting changed, while the app was closed.
+  /// Compared as text: the section is derived from the setups alone, so the
+  /// same setups give the same bytes.
+  Future<bool> generatedSectionDisagrees(List<Profile> profiles) async {
+    try {
+      final file = File(configPath);
+      if (!await file.exists()) return false;
+      final raw = await file.readAsString();
+      if (raw.trim().isEmpty) return false;
+      final want = KanshiConfigWriter.generated(profiles, writeOptions);
+      final at = raw.indexOf(generatedMarker);
+      final have = at < 0 ? '' : raw.substring(at);
+      return have.trim() != want.trim();
     } catch (_) {
       return false;
     }
@@ -444,6 +470,9 @@ class ConfigService {
   /// deliberately replaces.
   String _editInPlace(String existing, List<Profile> profiles) {
     final doc = KanshiDocument.parse(existing);
+    // Out first, so a new setup is appended after the user's own profiles
+    // and not after the fallbacks; back in at the end.
+    doc.removeGeneratedProfiles();
 
     // Profiles the current parser genuinely read — meaning it found outputs
     // in them, not merely that it saw the header. A profile parsed as empty
@@ -462,11 +491,13 @@ class ConfigService {
       // Render the profile with the normal writer, then take its body: the
       // rendering rules stay in one place and this only decides where the
       // result goes.
-      final block = KanshiConfigWriter.render([p], options: writeOptions);
+      final block = KanshiConfigWriter.render([p],
+          options: writeOptions, among: profiles);
       _assertBlockRoundTrips(p, block);
       final nodes = ScfgDocument.parse(block).nodes;
       if (nodes.isEmpty) continue;
-      if (!doc.replaceManagedChildren(p.name, nodes.first.children)) {
+      if (!doc.replaceManagedChildren(p.name, nodes.first.children,
+          trailing: nodes.first.trailingLines)) {
         doc.appendProfile(block.trimRight().split('\n'));
       }
     }
@@ -476,6 +507,9 @@ class ConfigService {
       if (!readable.contains(name)) continue;
       doc.removeProfile(name);
     }
+    // Last, and always last: kanshi applies the first profile that fits, so
+    // a setup appended above must still come before the fallbacks.
+    doc.appendText(KanshiConfigWriter.generated(profiles, writeOptions));
     return doc.render();
   }
 
@@ -566,7 +600,8 @@ class ConfigService {
         _assertBlockRoundTrips(
             p, KanshiConfigWriter.render([p], options: writeOptions));
       }
-      rendered = KanshiConfigWriter.render(profiles, options: writeOptions);
+      rendered = KanshiConfigWriter.render(profiles,
+          options: writeOptions, withGenerated: true);
     } else {
       rendered = _editInPlace(existing, profiles);
     }

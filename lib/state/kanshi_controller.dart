@@ -572,6 +572,15 @@ class KanshiController extends ChangeNotifier {
       useLidHelper: _lidSwitchOn &&
           _helperInstalled &&
           monitors.writeOptions.injectSwayWorkspaceExec,
+      // Both come from the settings file, so an embedding that never loads
+      // one (every test that does not ask for them) writes neither.
+      screenAloneComesOn: _settings?.screenAloneComesOn ?? false,
+      // Only where the helper that asks is installed and has a sway to talk
+      // to; a profile that names a missing program would only log an error
+      // each time an unknown screen is plugged in.
+      askAboutNewScreen: (_settings?.asksAboutNewScreen ?? false) &&
+          _helperInstalled &&
+          monitors.writeOptions.injectSwayWorkspaceExec,
     );
     final dist = _workspaceDistribution;
     if (!supportsWorkspaceManagement || dist == null) {
@@ -832,7 +841,11 @@ class KanshiController extends ChangeNotifier {
             await config.workspaceHelperLineDisagrees());
     final lid = supportsWorkspaceManagement &&
         await config.lidHelperLineDisagrees();
-    if (!workspaces && !lid) return;
+    // And one in 2.5.0: the generated section (a screen alone, one screen
+    // more) missing or out of date — an upgrade, or the helper installed or
+    // removed since the file was written.
+    final generated = await config.generatedSectionDisagrees(_profiles);
+    if (!workspaces && !lid && !generated) return;
     await _saves.flush(List<Profile>.of(_profiles));
   }
 
@@ -868,6 +881,20 @@ class KanshiController extends ChangeNotifier {
     } catch (e) {
       debugPrint('could not stop the workspace helper: $e');
     }
+  }
+
+  /// Whether an unknown screen on a known desk can be asked about: the
+  /// helper that asks is installed, and the compositor is one it talks to.
+  bool get supportsNewScreenQuestion =>
+      _helperInstalled && monitors.writeOptions.injectSwayWorkspaceExec;
+
+  /// Rewrites the config after one of the "unknown desks" settings changed,
+  /// so the generated profiles in the file match the switches at once.
+  Future<void> refreshGeneratedProfiles() async {
+    config.writeOptions = _effectiveWriteOptions();
+    if (!await config.generatedSectionDisagrees(_profiles)) return;
+    await _flushSaveAndReload();
+    notifyListeners();
   }
 
   /// Re-reads the helper's switch after the Workspaces sheet changed it, and
@@ -1000,7 +1027,21 @@ class KanshiController extends ChangeNotifier {
       ),
       force: force,
       isCancelled: () => _isDisposed,
+      viaHelper: _workspaceHelperOn ? _placeThroughHelper : null,
     );
+  }
+
+  /// One pass of the workspace helper: declare for the screens that are on,
+  /// and move the open workspaces that stand elsewhere. False when it could
+  /// not be run, so the caller places them itself.
+  Future<bool> _placeThroughHelper() async {
+    final words = KanshiWriteOptions.workspaceHelperCommand.split(' ');
+    final r = await _processRunner.run(
+      words.first,
+      const ['--once', '--move'],
+      timeout: const Duration(seconds: 20),
+    );
+    return r.exitCode == 0;
   }
 
   /// How long the output set must stay unchanged before the hotplug pipeline

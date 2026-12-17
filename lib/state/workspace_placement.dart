@@ -59,9 +59,25 @@ class WorkspacePlacement {
     Map<int, List<OutputCriteria>>? homes,
     bool force = false,
     bool Function()? isCancelled,
+    Future<bool> Function()? viaHelper,
   }) async {
     if (!enabled) return;
     if (!monitors.isLive) return;
+    // With the helper switched on, placing is the helper's: it declares the
+    // desk in front of the user and keeps a note of what sway was told
+    // (lib/domain/workspace_declared.dart). A second voice here, declaring
+    // the fixed lists beside it, would put entries into sway's lists that
+    // the note does not know. So the app asks the helper to do one pass —
+    // the same code a profile's `exec` line runs — and only falls back to
+    // its own chain when that could not be started.
+    if (viaHelper != null) {
+      try {
+        if (await viaHelper()) return;
+      } catch (e) {
+        debugPrint('workspace placement: the helper could not run: $e');
+      }
+      if (isCancelled?.call() ?? false) return;
+    }
 
     try {
       // Same predicate the writer uses when rendering the exec line, so the

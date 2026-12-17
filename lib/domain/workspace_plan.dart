@@ -26,11 +26,18 @@ class WorkspacePlan {
   /// must not name only the screen that happens to be plugged in.
   final Map<int, List<OutputCriteria>> homes;
 
+  /// The connectors that take workspaces, in rank order (left to right
+  /// unless the setup says otherwise). The order a workspace falls back
+  /// through while its own screen is gone; see
+  /// lib/domain/workspace_declared.dart.
+  final List<String> order;
+
   const WorkspacePlan({
     required this.profile,
     required this.map,
     required this.criteria,
     this.homes = const {},
+    this.order = const [],
   });
 
   /// Declarations plus the focus-and-move pass: relocates workspaces that
@@ -551,5 +558,6 @@ WorkspacePlan? planWorkspaces({
       followProfileMap: followProfileMap,
       maxWorkspaces: maxWorkspaces,
     ),
+    order: [for (final entry in ranked) entry.id],
   );
 }

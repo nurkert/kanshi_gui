@@ -4,6 +4,7 @@
 import 'dart:async';
 
 import 'package:kanshi_gui/domain/output_identity.dart';
+import 'package:kanshi_gui/domain/workspace_declared.dart';
 import 'package:kanshi_gui/domain/workspace_layout.dart';
 import 'package:kanshi_gui/domain/workspace_plan.dart';
 import 'package:kanshi_gui/models/monitor_tile_data.dart';
@@ -38,6 +39,10 @@ abstract class SwayConnection {
   /// The numeric workspace the user is looking at, or null when it has none.
   Future<int?> focusedWorkspace();
 
+  /// `swaymsg -t get_workspaces` in full: every open workspace with its
+  /// screen, whether it is shown and whether it holds windows.
+  Future<List<OpenWorkspace>> workspaces();
+
   /// Sends one command. Returns false when it could not be delivered.
   Future<bool> run(String command);
 }
@@ -49,6 +54,42 @@ abstract class DaemonEnvironment {
 
   /// `~/.current_kanshi_profile`, or null. A tie-break, never an instruction.
   Future<String?> markedProfile();
+
+  /// Whether the kanshi config itself declares the workspaces, with
+  /// `exec swaymsg workspace N output …` lines.
+  ///
+  /// It does when the app wrote it without the helper, and when an older
+  /// version wrote it. kanshi runs those lines on every profile it applies,
+  /// so sway's lists hold them whatever the helper notes — and the helper
+  /// then keeps to the same fixed lists ([workspaceHomes]) instead of
+  /// declaring the desk in front of it. One save in the app with the helper
+  /// switched on takes the lines out.
+  Future<bool> configDeclaresWorkspaces();
+}
+
+/// What placing the workspaces for the connected screens needs beyond sway
+/// and the two files: the note of what sway was told, and the means to put
+/// the screens back after a reload of sway. See
+/// lib/domain/workspace_declared.dart.
+abstract class PlacementHost {
+  /// The note of this sway session; an empty one when there is none.
+  Future<DeclaredNote> loadDeclared();
+
+  Future<void> storeDeclared(DeclaredNote note);
+
+  /// Whether the screens come back as they were after a reload of sway.
+  ///
+  /// A reload makes sway arrange its outputs from its own config again, and
+  /// kanshi does not apply its profile again on its own. So the helper only
+  /// reloads when it can tell kanshi to (`kanshictl`), or when no kanshi runs
+  /// and the config sway reads is what set the screens up anyway.
+  Future<bool> canReapplyDisplays();
+
+  /// Has kanshi apply its profile again. Best effort.
+  Future<void> reapplyDisplays();
+
+  /// Injectable, so a test does not sit through the settling.
+  Future<void> wait(Duration duration);
 }
 
 /// Why an apply was asked for. Only one of these may move a workspace that is
@@ -104,6 +145,12 @@ class WorkspaceDaemonCore {
   /// [noteMove] is all there is.
   final bool Function()? applyInFlight;
 
+  /// The note of what sway was told, and the way back after a reload. With
+  /// one — and a kanshi config that does not declare the workspaces itself —
+  /// the helper declares the desk in front of it; without, it keeps to the
+  /// fixed lists of [workspaceHomes].
+  final PlacementHost? host;
+
   WorkspaceDaemonCore({
     required this.sway,
     required this.env,
@@ -111,6 +158,7 @@ class WorkspaceDaemonCore {
     this.dryRun = false,
     this.withApplyLock,
     this.applyInFlight,
+    this.host,
   });
 
   static void _ignore(String _) {}
@@ -465,6 +513,20 @@ class WorkspaceDaemonCore {
     }
     _plan = plan;
 
+    final host = this.host;
+    if (host != null && !await env.configDeclaresWorkspaces()) {
+      await _applyLive(
+        host,
+        plan,
+        live,
+        reason: reason,
+        screensChanged: screensChanged,
+        mayReload: settings.workspaceReloadsSway,
+        now: now ?? DateTime.now(),
+      );
+      return;
+    }
+
     // Which half runs is the difference between invisible and disruptive.
     //
     // Declaring costs nothing and touches nothing that exists. The other half
@@ -513,5 +575,226 @@ class WorkspaceDaemonCore {
       // state, and two walks interleaved end wherever the last one landed.
       log('another apply is in flight; leaving it to them');
     }
+  }
+  // ── Declaring the desk in front of the user ─────────────────────────────
+
+  /// How long the screens must report the same thing to count as set up
+  /// after a reload of sway, and how long that is waited for at most.
+  static const Duration _still = Duration(milliseconds: 700);
+  static const Duration _patience = Duration(seconds: 4);
+  static const Duration _look = Duration(milliseconds: 100);
+
+  /// When this helper last reloaded sway, so the `reload` event that answers
+  /// it is not read as somebody else's. See [swayForgot].
+  DateTime? _reloadedAt;
+  static const Duration _ownReloadWindow = Duration(seconds: 15);
+
+  /// sway read its config again, and with it forgot every screen it was told
+  /// for a workspace. The note is void.
+  ///
+  /// Called by the long-running helper the moment it sees the event; a run
+  /// started by kanshi cannot see one. What that costs is described at
+  /// [_applyLive].
+  Future<void> swayForgot() async {
+    final host = this.host;
+    if (host == null || dryRun) return;
+    // The reload this helper sent itself a moment ago: its lists were cleared
+    // before it, and what was declared since is what sway has now.
+    final own = _reloadedAt;
+    _reloadedAt = null;
+    if (own != null && DateTime.now().difference(own) < _ownReloadWindow) {
+      return;
+    }
+    Future<void> forget() async {
+      final note = await host.loadDeclared();
+      if (note.lists.isEmpty) return;
+      note.clear();
+      await host.storeDeclared(note);
+    }
+
+    if (!await _sendLocked(forget)) {
+      // Whoever holds the lock reloaded sway themselves and cleared it.
+      log('another apply is in flight; leaving the note to them');
+    }
+  }
+
+  /// Places the workspaces for the screens that are on, as Sway Things does.
+  ///
+  /// Every workspace is declared with its own screen first and the others
+  /// after it, so one whose screen goes away moves to the next and comes
+  /// back when it returns. What sway was told is noted; where the note says
+  /// an older declaration still leads a workspace elsewhere, sway is reloaded
+  /// first — the only thing that clears its lists — and kanshi puts the
+  /// screens back.
+  ///
+  /// The note can run ahead of sway: a reload nobody told this helper about
+  /// (the user's own, with no long-running helper to see it) empties sway's
+  /// lists and leaves the note standing. The cost is one reload that was not
+  /// needed, at the next change of desk, after which both agree again. It
+  /// never runs behind, which is the direction that would place wrongly.
+  Future<void> _applyLive(
+    PlacementHost host,
+    WorkspacePlan first,
+    List<MonitorTileData> liveAtFirst, {
+    required ApplyReason reason,
+    required bool screensChanged,
+    required bool mayReload,
+    required DateTime now,
+  }) async {
+    Future<void> work() async {
+      var plan = first;
+      var live = liveAtFirst;
+      Set<String> onOf(List<MonitorTileData> outputs) => {
+            for (final m in outputs)
+              if (m.enabled) m.id,
+          };
+      var on = onOf(live);
+      var open = await sway.workspaces();
+      var lists = withOpenNames(withFallbacks(plan.map, plan.order), open);
+      var note = await host.loadDeclared();
+
+      final misled = note.misled(onScreens(lists, on), on);
+      if (misled.isNotEmpty) {
+        if (!mayReload) {
+          log('sway would open a workspace on the wrong screen '
+              '(${misled.join('; ')}); reloading sway for it is switched off');
+        } else if (!await host.canReapplyDisplays()) {
+          log('sway would open a workspace on the wrong screen '
+              '(${misled.join('; ')}), and only a reload of sway clears that; '
+              'not reloading, because kanshi could not be told to put the '
+              'screens back afterwards (no kanshictl)');
+        } else if (dryRun) {
+          log('would reload sway: ${misled.join('; ')}');
+        } else if (!note.mayReload(now)) {
+          log('sway would open a workspace on the wrong screen '
+              '(${misled.join('; ')}), but it was reloaded '
+              '${DeclaredNote.reloadCeiling} times within a minute already; '
+              'leaving it until the screens settle');
+        } else {
+          log('sway would open a workspace on the wrong screen '
+              '(${misled.join('; ')}); reloading sway so it forgets');
+          final before = DeclaredNote(
+              lists: {
+                for (final e in note.lists.entries) e.key: [...e.value],
+              },
+              reloads: [...note.reloads]);
+          note.clear();
+          await host.storeDeclared(note);
+          sent.add('reload');
+          _reloadedAt = DateTime.now();
+          if (!await sway.run('reload')) {
+            _reloadedAt = null;
+            // sway still has what it was told.
+            await host.storeDeclared(before);
+            log('the reload did not reach sway; leaving the desk as it is');
+            return;
+          }
+          await host.reapplyDisplays();
+          live = await _settled(host, live);
+          if (live.isEmpty) return;
+          final again = planWorkspaces(
+            profiles: await env.profiles(),
+            live: live,
+            distribution:
+                (await env.settings()).workspaceManagement.distribution,
+            followProfileMap:
+                (await env.settings()).workspaceManagement.followsMap,
+            preferProfileName: await env.markedProfile(),
+          );
+          if (again == null) {
+            _plan = null;
+            log('no remembered setup matches the screens after the reload');
+            return;
+          }
+          plan = again;
+          _plan = again;
+          on = onOf(live);
+          open = await sway.workspaces();
+          lists = withOpenNames(withFallbacks(plan.map, plan.order), open);
+          note = await host.loadDeclared();
+        }
+      }
+
+      // Moving needs both a reason and permission, as in the other scheme:
+      // a screen appeared, the one moment a flicker is expected anyway.
+      final disturb = reason == ApplyReason.outputsChanged ||
+          (reason == ApplyReason.profileApplied && screensChanged);
+      final placing = placingCommands(
+        lists,
+        on: on,
+        open: open,
+        move: disturb,
+        leave: _movedByHand,
+      );
+      log('${plan.profile.name}: '
+          '${placing.moved.isEmpty ? 'declaring' : 'moving ${placing.moved.join(' ')} and declaring'} '
+          '${plan.map.entries.map((e) => '${e.key}→${e.value}').join(' ')}');
+      if (placing.isEmpty) return;
+      final command = placing.commands.join('; ');
+      if (dryRun) {
+        log('would send: $command');
+        return;
+      }
+      // Noted before sending: sway keeps the first ones also where a later
+      // command fails.
+      if (on.length > 1) {
+        note.add(onScreens(lists, on));
+        await host.storeDeclared(note);
+      }
+      sent.add(command);
+      await sway.run(command);
+      if (placing.moved.isEmpty) return;
+
+      // sway gave a screen that lost its workspace the next free number,
+      // which may be another screen's: seen only now, so a second message.
+      final own = showingOwnCommands(
+        lists,
+        shown: [
+          for (final screen in plan.order)
+            if (on.contains(screen)) screen,
+        ],
+        on: on,
+        open: await sway.workspaces(),
+        count: plan.map.keys.fold<int>(0, (a, b) => a > b ? a : b),
+      );
+      if (own.isEmpty) return;
+      final second = own.join('; ');
+      sent.add(second);
+      await sway.run(second);
+    }
+
+    if (!await _sendLocked(work)) {
+      log('another apply is in flight; leaving it to them');
+    }
+  }
+
+  /// Waits until the screens stand after a reload of sway: sway arranges
+  /// them from its own config first, and kanshi puts them back a moment
+  /// later. Returns them as they are then; [fallback] when sway stops
+  /// answering.
+  Future<List<MonitorTileData>> _settled(
+    PlacementHost host,
+    List<MonitorTileData> fallback,
+  ) async {
+    var waited = Duration.zero;
+    var still = Duration.zero;
+    String? last;
+    var live = fallback;
+    while (waited < _patience) {
+      await host.wait(_look);
+      waited += _look;
+      final now = await sway.outputs();
+      if (now.isEmpty) continue;
+      live = now;
+      final print = outputFingerprint(now);
+      if (print == last) {
+        still += _look;
+        if (still >= _still) break;
+      } else {
+        last = print;
+        still = Duration.zero;
+      }
+    }
+    return live;
   }
 }

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:kanshi_gui/domain/workspace_declared.dart';
 import 'package:kanshi_gui/models/monitor_tile_data.dart';
 import 'package:kanshi_gui/models/profiles.dart';
 import 'package:kanshi_gui/services/app_settings.dart';
@@ -68,6 +69,19 @@ class FakeSway implements SwayConnection {
 
   @override
   Future<int?> focusedWorkspace() async => focused;
+
+  @override
+  Future<List<OpenWorkspace>> workspaces() async => [
+        for (final e in _workspaces.entries)
+          OpenWorkspace(
+            number: e.key,
+            name: '${e.key}',
+            output: e.value,
+            focused: e.key == focused,
+            visible: e.key == focused,
+            empty: false,
+          ),
+      ];
 
   @override
   Future<bool> run(String command) async {
@@ -230,4 +244,10 @@ class FakeEnvironment implements DaemonEnvironment {
 
   @override
   Future<String?> markedProfile() async => marker;
+
+  /// Whether the config carries `exec swaymsg workspace …` lines itself.
+  bool staticBindings = false;
+
+  @override
+  Future<bool> configDeclaresWorkspaces() async => staticBindings;
 }

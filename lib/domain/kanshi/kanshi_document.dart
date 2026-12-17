@@ -1,6 +1,8 @@
 // Pure Dart. No Flutter, no dart:io.
 
+import 'package:kanshi_gui/domain/generated_profiles.dart';
 import 'package:kanshi_gui/domain/kanshi/scfg.dart';
+import 'package:kanshi_gui/domain/workspace_declared.dart';
 
 /// Edits a kanshi config in place, rather than re-rendering it.
 ///
@@ -13,9 +15,9 @@ import 'package:kanshi_gui/domain/kanshi/scfg.dart';
 /// written — passes through byte for byte, because it is emitted from the
 /// source text rather than from a model.
 class KanshiDocument {
-  final ScfgDocument doc;
+  ScfgDocument doc;
 
-  const KanshiDocument(this.doc);
+  KanshiDocument(this.doc);
 
   static KanshiDocument parse(String source) =>
       KanshiDocument(ScfgDocument.parse(source));
@@ -100,9 +102,17 @@ class KanshiDocument {
   /// `adaptive_sync` line and every other directive belong to the user and
   /// survive untouched — which is the entire difference between editing
   /// someone's file and overwriting it.
+  ///
+  /// [trailing] are the comment lines of the replacement that stand after
+  /// its last directive. They are not children of anything, so without being
+  /// handed over they were simply lost: a profile with no `exec` line at its
+  /// end — every profile written for a compositor other than sway — kept its
+  /// `# kanshi_gui:` annotations through the first save and dropped them at
+  /// the second.
   bool replaceManagedChildren(
     String name,
     List<ScfgNode> replacement, {
+    List<String> trailing = const [],
     String annotationPrefix = '# kanshi_gui:',
   }) {
     final idx = _indexOfProfile(name);
@@ -139,6 +149,7 @@ class KanshiDocument {
     doc.nodes[idx] = node.copyWith(
       children: rebuilt,
       trailingLines: [
+        ...trailing,
         for (final line in node.trailingLines)
           if (!_isOurs(line, annotationPrefix)) line,
       ],
@@ -240,6 +251,77 @@ class KanshiDocument {
     doc.nodes.addAll(sub.nodes);
   }
 
+  /// The source lines inside profile [name], comments included, or null when
+  /// it is not there. Without the lines that describe its workspaces: they
+  /// are true of this profile's screens and of no copy with one more.
+  List<String>? profileBodyLines(String name) {
+    final idx = _indexOfProfile(name);
+    if (idx == -1) return null;
+    final node = doc.nodes[idx];
+    final text = ScfgDocument([...node.children],
+            trailingLines: [...node.trailingLines])
+        .render();
+    final lines = text.split('\n');
+    if (lines.isNotEmpty && lines.last.isEmpty) lines.removeLast();
+    return [
+      for (final line in lines)
+        if (!isPlacementComment(line)) line,
+    ];
+  }
+
+  /// Takes the generated profiles out — a screen alone, one screen more —
+  /// with the comment lines the app wrote above them. A comment of the
+  /// user's that ended up above one stays, at the end of the file.
+  ///
+  /// Returns how many profiles went. See lib/domain/generated_profiles.dart.
+  int removeGeneratedProfiles({String annotationPrefix = '# kanshi_gui:'}) {
+    final kept = <ScfgNode>[];
+    final theirs = <String>[];
+    var removed = 0;
+    for (final node in doc.nodes) {
+      final generated = node.name == 'profile' &&
+          node.params.isNotEmpty &&
+          isGeneratedProfileName(node.params.first);
+      if (!generated) {
+        kept.add(node);
+        continue;
+      }
+      removed++;
+      theirs.addAll(_theirComments(node.leadingLines, annotationPrefix));
+    }
+    final trailing = [
+      for (final line in doc.trailingLines)
+        if (!_isOurs(line, annotationPrefix)) line,
+    ];
+    if (removed == 0 && trailing.length == doc.trailingLines.length) return 0;
+    // The blank lines that separated the section from the last setup would
+    // otherwise pile up, one more per save.
+    while (trailing.isNotEmpty && trailing.last.trim().isEmpty) {
+      trailing.removeLast();
+    }
+    doc = ScfgDocument(kept, trailingLines: [...theirs, ...trailing]);
+    return removed;
+  }
+
+  /// Appends [text] — whole profiles with their comments — at the very end,
+  /// after a blank line. For the generated section, which has to come last.
+  void appendText(String text) {
+    if (text.trim().isEmpty) return;
+    final sub = ScfgDocument.parse(text);
+    if (sub.nodes.isEmpty) return;
+    final first = sub.nodes.first;
+    // Whatever stood after the last profile stays in front of the section.
+    final lead = [...doc.trailingLines];
+    if (doc.nodes.isNotEmpty && (lead.isEmpty || lead.last.trim().isNotEmpty)) {
+      lead.add('');
+    }
+    doc = ScfgDocument([
+      ...doc.nodes,
+      first.copyWith(leadingLines: [...lead, ...first.leadingLines]),
+      ...sub.nodes.skip(1),
+    ], trailingLines: [...sub.trailingLines]);
+  }
+
   /// Removes the profile named [name]. Returns false when it is not there.
   bool removeProfile(String name) {
     final idx = _indexOfProfile(name);
@@ -275,15 +357,19 @@ class KanshiDocument {
     if (node.leadingLines.isEmpty) return node;
     final kept = [
       for (final line in node.leadingLines)
-        if (!line.trimLeft().startsWith(prefix)) line,
+        if (!_isOurs(line, prefix)) line,
     ];
     return kept.length == node.leadingLines.length
         ? node
         : node.copyWith(leadingLines: kept);
   }
 
+  /// The app's own comment lines: its `# kanshi_gui:` annotations, and the
+  /// lines that say which workspaces go on which screen. The second kind
+  /// carries no prefix so that it reads as plain words; it is recognised by
+  /// its exact shape instead. See [placementCommentLines].
   static bool _isOurs(String line, String prefix) =>
-      line.trimLeft().startsWith(prefix);
+      line.trimLeft().startsWith(prefix) || isPlacementComment(line);
 
   /// The comment lines in [lines] that this app did not write.
   static List<String> _theirComments(List<String> lines, String prefix) => [

@@ -35,6 +35,9 @@ class WorkspaceDaemon {
         '/lib/systemd/user/$unit',
         '/usr/local/lib/systemd/user/$unit',
         '${Platform.environment['HOME'] ?? ''}/.config/systemd/user/$unit',
+        // Where `--install-helpers` of the AppImage and a tarball installed
+        // into ~/.local put it.
+        '${Platform.environment['XDG_DATA_HOME'] ?? '${Platform.environment['HOME'] ?? ''}/.local/share'}/systemd/user/$unit',
       ];
 
   final ProcessRunner runner;

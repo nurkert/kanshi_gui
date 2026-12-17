@@ -130,15 +130,29 @@ void main() {
   });
 
   group('the line in the config', () {
-    test('once per profile, after its bindings', () {
+    test('once per profile, in place of the bindings', () {
       final out = KanshiConfigWriter.render(profiles, options: on);
       final lines = out.split('\n').map((l) => l.trim()).toList();
       expect(_helperLines(out), 2);
+      // The helper declares the workspaces over sway's socket and notes what
+      // it told sway. `exec swaymsg workspace …` lines beside it would put
+      // entries into sway's lists that the note does not know.
+      expect(out, isNot(contains('exec swaymsg workspace')));
+      // What the placement comes to stands right above the line, in words.
       final first = lines.indexOf(_line);
-      expect(
-        lines.sublist(0, first).lastWhere((l) => l.startsWith('exec ')),
-        startsWith('exec swaymsg workspace '),
-      );
+      expect(lines.sublist(first - 4, first), [
+        '# Workspaces 1 to 9: round robin, left to right',
+        '#   1 4 7 on "Make DP-4 SerialDP-4"',
+        '#   2 5 8 on "Make DP-5 SerialDP-5"',
+        '#   3 6 9 on "Make eDP-1 SerialeDP-1"',
+      ]);
+    });
+
+    test('without the helper the bindings carry the placement', () {
+      final out = KanshiConfigWriter.render(profiles,
+          options: const KanshiWriteOptions(injectSwayWorkspaceExec: true));
+      expect(out, contains('exec swaymsg workspace 1 output'));
+      expect(out, contains('# Workspaces 1 to 9: round robin, left to right'));
     });
 
     test('not without the switch, and not without placement', () {

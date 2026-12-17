@@ -82,8 +82,15 @@ void main() {
       await cfg.saveProfiles(c.profiles.toList());
 
       final text = File('${tmp.path}/config').readAsStringSync();
-      expect(text, isNot(contains('workspace')));
+      // Nothing that places a workspace: no binding, no helper run after a
+      // profile, and no lines describing a placement that is not there. (The
+      // helper's NAME may appear — `kanshi-gui-workspaced --new-display`,
+      // where it is installed, asks about an unknown screen and places
+      // nothing.)
       expect(text, isNot(contains('exec swaymsg')));
+      expect(text, isNot(contains('--from-kanshi')));
+      expect(text, isNot(contains('# Workspaces')));
+      expect(text, isNot(contains('workspace number')));
       // It still did its actual job.
       expect(text, contains('DP-4'));
       expect(text, contains('position'));

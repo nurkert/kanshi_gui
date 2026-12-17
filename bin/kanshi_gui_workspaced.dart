@@ -37,9 +37,14 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:kanshi_gui/domain/generated_profiles.dart';
+import 'package:kanshi_gui/domain/kanshi/kanshi_document.dart';
 import 'package:kanshi_gui/domain/lid_policy.dart';
+import 'package:kanshi_gui/domain/new_screen.dart';
 import 'package:kanshi_gui/domain/output_identity.dart';
 import 'package:kanshi_gui/domain/output_matcher.dart';
+import 'package:kanshi_gui/domain/output_transform.dart';
+import 'package:kanshi_gui/domain/workspace_declared.dart';
 import 'package:kanshi_gui/domain/workspace_plan.dart';
 import 'package:kanshi_gui/models/monitor_tile_data.dart';
 import 'package:kanshi_gui/models/profiles.dart';
@@ -85,6 +90,10 @@ Future<void> main(List<String> args) async {
     await _fromKanshi(verbose: verbose, dryRun: dryRun);
     return;
   }
+  if (args.contains('--new-display')) {
+    await _newDisplay(verbose: verbose, dryRun: dryRun);
+    return;
+  }
   final lidAt = args.indexOf('--lid');
   if (lidAt >= 0) {
     final word = lidAt + 1 < args.length ? args[lidAt + 1] : null;
@@ -98,8 +107,10 @@ Future<void> main(List<String> args) async {
     await _lid(reported: reported, verbose: verbose, dryRun: dryRun);
     return;
   }
-  final daemon = _Daemon(verbose: verbose, dryRun: dryRun);
   if (once) {
+    // Waits for the apply lock: a pass somebody asked for by name should
+    // happen, not step aside for a run that started a moment earlier.
+    final daemon = _Daemon(verbose: verbose, dryRun: dryRun, waitForLock: true);
     final sock = await _findSocket();
     if (sock == null) {
       stderr.writeln('kanshi-gui-workspaced: no sway socket found.');
@@ -107,9 +118,12 @@ Future<void> main(List<String> args) async {
       return;
     }
     await daemon.attach(sock);
-    await daemon.core.apply(ApplyReason.startup);
+    await daemon.core.apply(args.contains('--move')
+        ? ApplyReason.outputsChanged
+        : ApplyReason.startup);
     return;
   }
+  final daemon = _Daemon(verbose: verbose, dryRun: dryRun);
   // One helper per session. Systemd starts one, but the binary is on PATH
   // and nothing stopped a second from running beside it, each answering the
   // same events with its own idea of the right moment.
@@ -126,7 +140,10 @@ const _usage = '''
 kanshi-gui-workspaced — keeps sway workspaces on the screens kanshi_gui
 remembers: at login, whenever you plug a screen in, and after a sway reload.
 
-  --once      apply the current setup's placement and exit
+  --once      apply the current setup's placement and exit: say where each
+              workspace belongs, moving nothing that is open
+  --once --move
+              the same, and move the open workspaces that stand elsewhere
   --from-kanshi
               what kanshi runs after applying a profile: place the
               workspaces once and exit. Moves open ones only when the
@@ -141,6 +158,14 @@ remembers: at login, whenever you plug a screen in, and after a sway reload.
               built-in screen off while the lid is closed and another
               screen is on, and back on when it opens. Does nothing
               unless that is switched on in kanshi_gui (Advanced → Lid)
+  --new-display
+              what kanshi runs when one screen more than a remembered setup
+              is plugged in: asks once, through a desktop notification,
+              whether the new screen shows the same picture or extends the
+              desktop, and writes the answer into the kanshi config as a
+              setup of its own. Does nothing without an answer, while
+              kanshi_gui is open, or when that is switched off in its
+              settings (asksAboutNewScreen)
   --dry-run   work out the placement and print it, changing nothing
   -q          say nothing (decisions are logged by default; see
               `journalctl --user -u kanshi-gui-workspaces`)
@@ -183,6 +208,7 @@ class _Daemon {
               WorkspaceApplyLock(WorkspaceApplyLock.applyLock).guard(action),
       // Only the long-running helper reads `move` events.
       applyInFlight: waitForLock ? null : _applyLockIsHeld,
+      host: _RuntimeHost(this),
     );
   }
 
@@ -478,6 +504,12 @@ class _Daemon {
       return;
     }
     _eventStream.add(event);
+    // sway read its config again and forgot what it was told about the
+    // workspaces: the note of it is void from this moment, not from when the
+    // replan below gets round to it.
+    if (event['change'] == 'reload') {
+      unawaited(core.serialised(core.swayForgot));
+    }
     final verdict = classifySwayEvent(event);
     switch (verdict.action) {
       case SwayEventAction.none:
@@ -531,6 +563,19 @@ class _Daemon {
     final label = [clean(o['make']), clean(o['model']), clean(o['serial'])]
         .where((s) => s.isNotEmpty)
         .join(' ');
+    // Geometry as it runs now. The placement never reads it — that comes
+    // from the remembered setup — but a screen nobody set up has no setup to
+    // take it from (see `--new-display`).
+    final mode = o['current_mode'];
+    double of(Object? map, String key) =>
+        map is Map && map[key] is num ? (map[key] as num).toDouble() : 0;
+    final rotation =
+        rotationFromSwayTransform((o['transform'] ?? 'normal').toString());
+    final landscape = rotation % 180 == 0;
+    final mw = of(mode, 'width');
+    final mh = of(mode, 'height');
+    final scale = o['scale'] is num ? (o['scale'] as num).toDouble() : 1.0;
+    final hz = of(mode, 'refresh') / 1000.0;
     return MonitorTileData(
       id: o['name'].toString().trim(),
       manufacturer: label,
@@ -540,14 +585,15 @@ class _Daemon {
             serial: (o['serial'] ?? '').toString(),
           ) ??
           '',
-      x: 0,
-      y: 0,
-      width: 0,
-      height: 0,
-      rotation: 0,
-      refresh: 60,
+      x: of(o['rect'], 'x'),
+      y: of(o['rect'], 'y'),
+      width: landscape ? mw : mh,
+      height: landscape ? mh : mw,
+      scale: scale > 0 ? scale : 1.0,
+      rotation: rotation,
+      refresh: hz > 0 ? hz : 60,
       resolution: '',
-      orientation: 'landscape',
+      orientation: landscape ? 'landscape' : 'portrait',
       enabled: o['active'] == true,
     );
   }
@@ -646,8 +692,120 @@ class _SwaymsgConnection implements SwayConnection {
   }
 
   @override
+  Future<List<OpenWorkspace>> workspaces() async {
+    final raw = await _daemon._swaymsg(['-t', 'get_workspaces']);
+    if (raw == null) return const [];
+    try {
+      return [
+        for (final w in (jsonDecode(raw) as List).cast<Map<String, dynamic>>())
+          if (OpenWorkspace.fromJson(w) case final ws?) ws,
+      ];
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  @override
   Future<bool> run(String command) async =>
       await _daemon._swaymsg([command]) != null;
+}
+
+/// The note of what sway was told and the way back after a reload, on the
+/// real machine. See lib/domain/workspace_declared.dart.
+class _RuntimeHost implements PlacementHost {
+  _RuntimeHost(this._daemon);
+  final _Daemon _daemon;
+
+  /// Beside the sway socket it describes, and gone with the login.
+  File get _file => File('$_runtimeDir/kanshi-gui-workspace-displays');
+
+  @override
+  Future<DeclaredNote> loadDeclared() async {
+    final sock = _daemon._sock;
+    if (sock == null) return DeclaredNote();
+    try {
+      return DeclaredNote.parse(await _file.readAsString(), sock);
+    } catch (_) {
+      return DeclaredNote();
+    }
+  }
+
+  @override
+  Future<void> storeDeclared(DeclaredNote note) async {
+    final sock = _daemon._sock;
+    if (sock == null) return;
+    try {
+      Directory(_runtimeDir).createSync(recursive: true);
+      final tmp = File('${_file.path}.$pid');
+      await tmp.writeAsString(note.serialise(sock));
+      await tmp.rename(_file.path);
+    } catch (_) {
+      // Without the note the workspaces are placed as before, and a screen
+      // that leads wrongly is seen at the next reload.
+    }
+  }
+
+  @override
+  Future<bool> canReapplyDisplays() async =>
+      !await _kanshiRuns() || _onPath('kanshictl');
+
+  @override
+  Future<void> reapplyDisplays() async {
+    if (!await _kanshiRuns()) return;
+    await _reloadKanshi(_daemon._log);
+  }
+
+  @override
+  Future<void> wait(Duration duration) => Future<void>.delayed(duration);
+}
+
+String get _runtimeDir =>
+    Platform.environment['XDG_RUNTIME_DIR'] ??
+    '/tmp/kanshi-gui-${Platform.environment['USER'] ?? 'user'}';
+
+/// Whether a program called [name] is on PATH.
+bool _onPath(String name) {
+  for (final dir in (Platform.environment['PATH'] ?? '').split(':')) {
+    if (dir.isEmpty) continue;
+    if (File('$dir/$name').existsSync()) return true;
+  }
+  return false;
+}
+
+Future<bool> _kanshiRuns() async {
+  try {
+    return (await Process.run('pgrep', ['-x', 'kanshi'])).exitCode == 0;
+  } catch (_) {
+    return false;
+  }
+}
+
+/// Has kanshi read its config again and apply the profile that fits. Only
+/// through kanshictl: a `SIGHUP` reloads kanshi 1.3 and later and ENDS the
+/// ones before it, and a helper must not be what takes kanshi down.
+Future<bool> _reloadKanshi(void Function(String message) log) async {
+  if (!_onPath('kanshictl')) {
+    log('kanshictl is not installed; kanshi reads its config at the next '
+        'login');
+    return false;
+  }
+  try {
+    final r = await Process.run('kanshictl', ['reload'])
+        .timeout(const Duration(seconds: 5));
+    if (r.exitCode == 0) return true;
+    log('kanshictl reload failed: ${'${r.stderr}'.trim()}');
+  } catch (e) {
+    log('kanshictl reload did not answer: $e');
+  }
+  return false;
+}
+
+/// Where the kanshi config is: the path the settings name, or kanshi's own.
+Future<String> _kanshiConfigPath() async {
+  final s = await AppSettings.load();
+  return s.kanshiConfigPath?.isNotEmpty == true
+      ? s.kanshiConfigPath!
+      : '${Platform.environment['HOME']}/.config/kanshi/config';
 }
 
 /// The two files on disk, behind the interface the core is tested against.
@@ -659,11 +817,23 @@ class _FileEnvironment implements DaemonEnvironment {
   Future<AppSettings> settings() => AppSettings.load();
 
   @override
+  Future<bool> configDeclaresWorkspaces() async {
+    try {
+      final raw = await File(await _kanshiConfigPath()).readAsString();
+      return raw.split('\n').any((line) {
+        final trimmed = line.trim();
+        // One binding per line, and the `;`-joined chain before 2.1.1.
+        return trimmed.startsWith('exec swaymsg workspace ') ||
+            trimmed.startsWith('exec swaymsg "workspace ');
+      });
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
   Future<List<Profile>> profiles() async {
-    final s = await AppSettings.load();
-    final path = s.kanshiConfigPath?.isNotEmpty == true
-        ? s.kanshiConfigPath!
-        : '${Platform.environment['HOME']}/.config/kanshi/config';
+    final path = await _kanshiConfigPath();
     try {
       return KanshiConfigParser.parse(await File(path).readAsString());
     } catch (e) {
@@ -758,6 +928,296 @@ Future<void> _fromKanshi({required bool verbose, required bool dryRun}) async {
   if (daemon.core.sent.any((c) => c.contains('move workspace to output'))) {
     await Future<void>.delayed(const Duration(seconds: 2));
     await daemon.core.verifyRepair();
+  }
+}
+
+// ── One screen more ───────────────────────────────────────────────────────
+
+/// One run, started by kanshi from the generated profile that matches a
+/// remembered setup with one screen more. See lib/domain/new_screen.dart.
+///
+/// kanshi does not wait for an `exec`, so waiting two minutes for an answer
+/// here holds nothing up.
+Future<void> _newDisplay({required bool verbose, required bool dryRun}) async {
+  final log = _journalLog(verbose: verbose, echo: dryRun);
+  final settings = await AppSettings.load();
+  if (!settings.asksAboutNewScreen) return;
+  final daemon = _Daemon(verbose: verbose, dryRun: dryRun, sink: log);
+  final sock = await _findSocket();
+  if (sock == null) {
+    log('new screen: no sway socket found; nothing to ask');
+    return;
+  }
+  await daemon.attach(sock);
+  // The app has its own way of taking a desk it does not know, with the
+  // screens in front of the user. Two questions about one screen is one too
+  // many.
+  try {
+    if ((await Process.run('pgrep', ['-x', 'kanshi_gui'])).exitCode == 0) {
+      log('new screen: kanshi_gui is open; leaving it to the app');
+      return;
+    }
+  } catch (_) {/* no pgrep: ask */}
+
+  // A dock's screens come one after the other; ask about the desk that is
+  // there once they stand.
+  var live = await _standing(daemon);
+  if (live.isEmpty) return;
+  final configPath = await _kanshiConfigPath();
+  List<Profile> profiles() {
+    try {
+      return KanshiConfigParser.parse(File(configPath).readAsStringSync());
+    } catch (e) {
+      log('new screen: cannot read $configPath: $e');
+      return const [];
+    }
+  }
+
+  final found = findNewScreen(profiles(), live);
+  if (found == null) {
+    log('new screen: nothing to ask — the screens are a remembered setup, '
+        'or not one screen more than one');
+    return;
+  }
+  final label = screenLabel(found.screen);
+  final source = found.source;
+  if (source == null || !_onPath('wl-mirror')) {
+    // Extending is what happens anyway; without a way to mirror there is no
+    // choice to offer.
+    log('new screen $label: not asking — '
+        '${source == null ? 'no screen to show on it' : 'wl-mirror is not installed'}');
+    return;
+  }
+  if (!_onPath('kanshictl')) {
+    // The answer is written into kanshi's config, and kanshictl is how the
+    // helper learns whether kanshi could apply it. Without that, a setup
+    // kanshi cannot apply would sit in front of every other profile for
+    // these screens with nobody the wiser.
+    log('new screen $label: not asking — kanshictl is not installed');
+    return;
+  }
+  if (!await _notificationsTakeActions()) {
+    log('new screen $label: not asking — no notification service that '
+        'offers buttons (notify-send with --action, and a daemon with '
+        '"actions")');
+    return;
+  }
+
+  // One question per plug-in. kanshi runs this again whenever it applies the
+  // profile again (a reload after a save, say), and sway gives an output a
+  // new id each time it is plugged in.
+  final asked = File('$_runtimeDir/kanshi-gui-new-screen');
+  final mark = '$sock\t${found.screen.id}\t${await _outputId(daemon, found.screen.id)}';
+  try {
+    if (asked.readAsStringSync().trim() == mark) {
+      log('new screen $label: asked already');
+      return;
+    }
+  } catch (_) {/* never asked */}
+  final lock = WorkspaceApplyLock('kanshi-gui-new-screen.lock');
+  if (!lock.tryHold()) {
+    log('new screen $label: another run is asking');
+    return;
+  }
+  try {
+    final sourceLabel = screenLabel(source);
+    if (dryRun) {
+      log('would ask: "$label" — mirror $sourceLabel or extend the desktop?');
+      return;
+    }
+    try {
+      asked.writeAsStringSync(mark);
+    } catch (_) {/* asked again after a reload, at worst */}
+    log('new screen $label on ${found.base.name}: asking');
+    final answer = await _ask(
+      'New screen: $label',
+      'Show the same picture as $sourceLabel, or extend the desktop? '
+          'kanshi_gui remembers the answer for these screens.',
+    );
+    if (answer == null) {
+      log('new screen $label: no answer; nothing changed');
+      return;
+    }
+
+    // The desk may have changed while the question stood there.
+    live = await daemon.core.sway.outputs();
+    final again = findNewScreen(profiles(), live);
+    if (again == null ||
+        again.screen.id != found.screen.id ||
+        again.base.name != found.base.name) {
+      log('new screen $label: the screens changed meanwhile; nothing changed');
+      return;
+    }
+    final String text;
+    try {
+      text = File(configPath).readAsStringSync();
+    } catch (e) {
+      log('new screen: cannot read $configPath: $e');
+      return;
+    }
+    final name = newScreenSetupName(again.base, again.screen, answer,
+        KanshiDocument.parse(text).profileNames);
+    final added = addNewScreenSetup(
+      text,
+      found: again,
+      answer: answer,
+      name: name,
+      useMirrorLauncher: _onPath('kanshi-gui-mirror'),
+      mirrorScaling: settings.mirrorScaling.arg,
+    );
+    if (added == null) {
+      log('new screen $label: could not be written as a setup; open '
+          'kanshi_gui to arrange it');
+      return;
+    }
+    final doc = KanshiDocument.parse(added)
+      ..appendText(renderGeneratedProfiles(
+        KanshiConfigParser.parse(added),
+        alone: settings.screenAloneComesOn,
+        askNewScreen: true,
+      ));
+    if (!_writeConfig(configPath, doc.render(), log)) return;
+    // kanshi reads the file again and applies the first profile that fits —
+    // the new one, which starts the mirror and places the workspaces.
+    if (await _reloadKanshi(log)) {
+      log('new screen $label: ${answer.name}, remembered as "$name"');
+      return;
+    }
+    // kanshi could not apply it (a mode the screen does not offer after all,
+    // say). Left in the file, the setup would be the first that fits these
+    // screens from now on and fail every time; the file goes back to what it
+    // was, and the screens stay as they are.
+    if (_writeConfig(configPath, text, log)) {
+      await _reloadKanshi((_) {});
+      log('new screen $label: kanshi could not apply the new setup; the '
+          'config is as it was. Open kanshi_gui to arrange the screen');
+    }
+  } finally {
+    lock.release();
+  }
+}
+
+/// The outputs once they have reported the same thing for a second and a
+/// half; at most ten seconds, then as they are.
+Future<List<MonitorTileData>> _standing(_Daemon daemon) async {
+  const look = Duration(milliseconds: 250);
+  var waited = Duration.zero;
+  var still = Duration.zero;
+  String? last;
+  var live = const <MonitorTileData>[];
+  while (waited < const Duration(seconds: 10)) {
+    final now = await daemon.core.sway.outputs();
+    if (now.isNotEmpty) {
+      live = now;
+      final print = outputFingerprint(now);
+      if (print == last) {
+        still += look;
+        if (still >= const Duration(milliseconds: 1500)) break;
+      } else {
+        last = print;
+        still = Duration.zero;
+      }
+    }
+    await Future<void>.delayed(look);
+    waited += look;
+  }
+  return live;
+}
+
+/// sway's id of the output called [name]: new each time it is plugged in.
+Future<String> _outputId(_Daemon daemon, String name) async {
+  final raw = await daemon._swaymsg(['-t', 'get_outputs']);
+  if (raw == null) return '';
+  try {
+    for (final o in (jsonDecode(raw) as List).cast<Map<String, dynamic>>()) {
+      if ('${o['name']}'.trim() == name) return '${o['id'] ?? ''}';
+    }
+  } catch (_) {/* no id: the connector alone tells the plug-ins apart */}
+  return '';
+}
+
+/// Whether a notification can carry buttons here: a notify-send that takes
+/// `--action` (libnotify 0.7.10), and a notification daemon that lists
+/// "actions" among what it can do. Where the second cannot be asked (no
+/// gdbus), the first is taken as enough.
+Future<bool> _notificationsTakeActions() async {
+  try {
+    final help = await Process.run('notify-send', ['--help']);
+    if (!'${help.stdout}'.contains('--action')) return false;
+  } catch (_) {
+    return false;
+  }
+  if (!_onPath('gdbus')) return true;
+  try {
+    final r = await Process.run('gdbus', [
+      'call',
+      '--session',
+      '--dest',
+      'org.freedesktop.Notifications',
+      '--object-path',
+      '/org/freedesktop/Notifications',
+      '--method',
+      'org.freedesktop.Notifications.GetCapabilities',
+    ]).timeout(const Duration(seconds: 5));
+    return r.exitCode == 0 && '${r.stdout}'.contains("'actions'");
+  } catch (_) {
+    return false;
+  }
+}
+
+/// Asks with a notification that carries two buttons, and waits for one of
+/// them. Null for a notification that was closed, timed out, or could not be
+/// shown.
+Future<NewScreenAnswer?> _ask(String title, String body) async {
+  const wait = Duration(minutes: 2);
+  Process? proc;
+  try {
+    proc = await Process.start('notify-send', [
+      '--app-name=kanshi_gui',
+      '--icon=kanshi_gui',
+      '--expire-time=${wait.inMilliseconds}',
+      '--action=mirror=Mirror',
+      '--action=extend=Extend',
+      title,
+      body,
+    ]);
+    proc.stderr.drain<void>().ignore();
+    final out = await proc.stdout
+        .transform(utf8.decoder)
+        .join()
+        .timeout(wait + const Duration(seconds: 10));
+    return switch (out.trim()) {
+      'mirror' => NewScreenAnswer.mirror,
+      'extend' => NewScreenAnswer.extend,
+      _ => null,
+    };
+  } on TimeoutException {
+    proc?.kill(ProcessSignal.sigterm);
+    return null;
+  } catch (_) {
+    return null;
+  }
+}
+
+/// Writes the kanshi config the way the app does: the file as it was goes to
+/// the backups first, the new one is written beside it and renamed over it.
+bool _writeConfig(
+    String path, String content, void Function(String message) log) {
+  try {
+    final file = File(path);
+    final backups = Directory('${file.parent.path}/backups');
+    backups.createSync(recursive: true);
+    if (file.existsSync()) {
+      file.copySync(
+          '${backups.path}/config.bak.${DateTime.now().millisecondsSinceEpoch}');
+    }
+    final tmp = File('$path.tmp.$pid');
+    tmp.writeAsStringSync(content, flush: true);
+    tmp.renameSync(path);
+    return true;
+  } catch (e) {
+    log('could not write $path: $e');
+    return false;
   }
 }
 

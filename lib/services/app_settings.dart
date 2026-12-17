@@ -212,6 +212,30 @@ class AppSettings {
   /// lib/domain/lid_policy.dart.
   bool lidTurnsOffPanel;
 
+  /// Whether the workspace helper may reload sway when sway would otherwise
+  /// open a workspace on the wrong screen.
+  ///
+  /// sway keeps the first screens it was told for a workspace until it reads
+  /// its config again, so after a change of desk an old declaration can lead
+  /// a closed workspace to the wrong screen; a reload is the only thing that
+  /// clears it. On by default, because without it the placement is wrong in
+  /// exactly the case it exists for. A reload runs every `exec_always` of
+  /// the sway config again, which some setups do not want — hence a switch.
+  /// At most three a minute. See lib/domain/workspace_declared.dart.
+  bool workspaceReloadsSway;
+
+  /// Whether the kanshi config carries a fallback for each screen alone: a
+  /// profile that switches it on when it is the only one connected. Without
+  /// one, a laptop panel a docked setup switches off stays off when the dock
+  /// goes, and the session is left without a screen.
+  bool screenAloneComesOn;
+
+  /// Whether plugging an unknown screen into a known desk asks once — mirror
+  /// or extend — through a desktop notification, and remembers the answer.
+  /// Sway only, and only with the helper installed. It changes nothing
+  /// without an answer.
+  bool asksAboutNewScreen;
+
   /// Override for the kanshi config path. Null = the standard
   /// `~/.config/kanshi/config`. Takes effect on the next launch.
   String? kanshiConfigPath;
@@ -228,6 +252,9 @@ class AppSettings {
     this.mirrorMode = MirrorMode.managed,
     this.mirrorFullscreen = true,
     this.lidTurnsOffPanel = false,
+    this.workspaceReloadsSway = true,
+    this.screenAloneComesOn = true,
+    this.asksAboutNewScreen = true,
     this.kanshiConfigPath,
   });
 
@@ -276,6 +303,9 @@ class AppSettings {
         mirrorMode: MirrorMode.fromJson(json['mirrorMode']),
         mirrorFullscreen: _bool(json['mirrorFullscreen'], true),
         lidTurnsOffPanel: _bool(json['lidTurnsOffPanel'], false),
+        workspaceReloadsSway: _bool(json['workspaceReloadsSway'], true),
+        screenAloneComesOn: _bool(json['screenAloneComesOn'], true),
+        asksAboutNewScreen: _bool(json['asksAboutNewScreen'], true),
         kanshiConfigPath: json['kanshiConfigPath'] is String &&
                 (json['kanshiConfigPath'] as String).isNotEmpty
             ? json['kanshiConfigPath'] as String
@@ -338,6 +368,9 @@ class AppSettings {
       'mirrorMode': mirrorMode.jsonValue,
       'mirrorFullscreen': mirrorFullscreen,
       'lidTurnsOffPanel': lidTurnsOffPanel,
+      'workspaceReloadsSway': workspaceReloadsSway,
+      'screenAloneComesOn': screenAloneComesOn,
+      'asksAboutNewScreen': asksAboutNewScreen,
       if (kanshiConfigPath != null) 'kanshiConfigPath': kanshiConfigPath,
     });
     // Atomic write: fully populate `<path>.tmp`, fsync via flush, then

@@ -1,3 +1,4 @@
+import 'package:kanshi_gui/domain/generated_profiles.dart';
 import 'package:kanshi_gui/models/monitor_tile_data.dart';
 import 'package:kanshi_gui/models/profiles.dart';
 
@@ -100,21 +101,28 @@ class KanshiConfigParser {
     var outputsInFile = 0;
     var globalOutputDefaults = 0;
     var depth = 0;
+    // Inside one of the app's own generated profiles, which [parse] leaves
+    // out on purpose: not counted, or every config would report two kinds of
+    // profile "the app could not read".
+    var generated = false;
 
     for (final line in stripped) {
       final trimmed = line.trim();
       if (trimmed.isEmpty) continue;
       if (depth == 0 && profileHeader.hasMatch(trimmed)) {
-        profilesInFile++;
+        final name = _matchProfileHeader(trimmed);
+        generated = name != null && isGeneratedProfileName(name);
+        if (!generated) profilesInFile++;
       } else if (outputLine.hasMatch(trimmed)) {
         if (depth > 0) {
-          outputsInFile++;
+          if (!generated) outputsInFile++;
         } else {
           globalOutputDefaults++;
         }
       }
       depth += _countChar(line, '{') - _countChar(line, '}');
       if (depth < 0) depth = 0;
+      if (depth == 0) generated = false;
     }
 
     final parsed = parse(content);
@@ -182,6 +190,13 @@ class KanshiConfigParser {
         j++;
       }
 
+      // A fallback the app derives from the setups — a screen alone, one
+      // screen more — is not a setup. It is never shown, never matched
+      // against the desk, and rewritten on every save.
+      if (isGeneratedProfileName(header)) {
+        i = j + 1;
+        continue;
+      }
       final blockText = block.toString();
       final ranks = rankByProfile[header] ?? const <String, int>{};
       final mirrors = mirrorByProfile[header] ?? const <String, String>{};
