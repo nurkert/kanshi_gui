@@ -1,0 +1,207 @@
+@import 'tailwindcss';
+
+/* ─────────────────────────────────────────────────────────────────────────
+   Design-Tokens
+
+   Portiert aus lib/design/tokens.dart der Flutter-App — dieselben Zahlen,
+   dieselben Namen, dieselbe Begründung. Wenn dort ein Wert wandert, wandert
+   er hier mit. Diese Datei ist die einzige Stelle, an der die Seite Farben,
+   Radien, Abstände oder Dauern festlegt.
+   ───────────────────────────────────────────────────────────────────────── */
+@theme {
+  /* Die Variablen setzt next/font/local im <html> (siehe app/layout.tsx) und
+     bringt die passenden Fallbacks gleich mit. */
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-jetbrains), ui-monospace, SFMono-Regular, monospace;
+
+  /* AppColors.dark — die App startet dunkel, und das ist ihr Gesicht. */
+  --color-canvas: #0f1114;
+  --color-surface: #16181d;
+  --color-raised: #1e2127;
+  --color-screen: #23262d;
+  --color-screen-selected: #2a2e36;
+  --color-screen-off: #1a1c21;
+
+  --color-hairline: rgba(255, 255, 255, 0.078);
+  --color-hairline-strong: rgba(255, 255, 255, 0.141);
+
+  --color-ink: #e8eaed;
+  --color-ink-soft: rgba(232, 234, 237, 0.62);
+  --color-ink-faint: rgba(232, 234, 237, 0.38);
+
+  /* Der Akzent kommt in der App aus sways `client.focused`. Auf dem Screenshot
+     im README ist das dieses Grün — es ist damit die Farbe, unter der die
+     Leute die App kennen. */
+  --color-accent: #3fbf7f;
+  --color-accent-bright: #5ee0a0;
+  --color-accent-soft: rgba(63, 191, 127, 0.16);
+  --color-accent-line: rgba(63, 191, 127, 0.35);
+
+  --color-mirror: #4fc3f7;
+  --color-attention: #e8a33d;
+  --color-danger: #e5544b;
+
+  /* R — praktisch ein einziger Wert: 2px Fase. Die App zeichnet Rechtecke mit
+     harten Pixelkoordinaten neben einem Tiling-WM; runde Ecken widersprechen
+     beidem. */
+  --radius-chip: 2px;
+  --radius-card: 2px;
+  --radius-sheet: 3px;
+
+  /* Motion — die geschlossene Liste aus tokens.dart. */
+  --ease-standard: cubic-bezier(0.215, 0.61, 0.355, 1); /* easeOutCubic */
+  --ease-emphasised: cubic-bezier(0.645, 0.045, 0.355, 1); /* easeInOutCubic */
+  --ease-overshoot: cubic-bezier(0.34, 1.56, 0.64, 1); /* easeOutBack */
+
+  --animate-tile-in: tile-in 320ms var(--ease-standard) both;
+}
+
+/* ── Basis ──────────────────────────────────────────────────────────────── */
+:root {
+  color-scheme: dark;
+
+  /* Das Punktraster des Canvas: ein Punkt je 32 logische Pixel, Radius 1.
+     Nah genug, um als Raster gelesen zu werden, weit genug, um den Inhalt
+     nicht zu stören. */
+  --dot-grid: radial-gradient(
+    circle at 1px 1px,
+    rgba(255, 255, 255, 0.075) 1px,
+    transparent 0
+  );
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  scroll-behavior: smooth;
+  scroll-padding-top: 5rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+body {
+  background-color: var(--color-canvas);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+  overflow-x: hidden;
+}
+
+::selection {
+  background: var(--color-accent);
+  color: #08130d;
+}
+
+/* Ein sichtbarer, überall gleicher Fokusring — nie wegoptimieren. */
+:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-chip);
+}
+
+/* ── Wiederkehrende Bausteine ───────────────────────────────────────────── */
+
+/* Die Fläche, auf der in der App die Monitore stehen. */
+.dotgrid {
+  background-image: var(--dot-grid);
+  background-size: 32px 32px;
+  background-position: 15px 15px;
+}
+
+/* Zahlen, die in Spalten stehen, dürfen beim Zählen nicht zappeln. */
+.tnum {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Die Chips vom Monitor-Tile: 8/3 Padding, 10px Micro-Type, 0.18er Fläche,
+   0.35er Rahmen — exakt _chip() aus monitor_tile.dart. */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 3px 8px;
+  border-radius: var(--radius-chip);
+  border: 1px solid var(--color-accent-line);
+  background: rgba(63, 191, 127, 0.18);
+  color: var(--color-accent);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.chip-quiet {
+  border-color: var(--color-hairline-strong);
+  background: transparent;
+  color: var(--color-ink-faint);
+}
+
+/* Die Überschrift des Abschnitts — Kapitälchen-Label über der eigentlichen
+   Zeile, wie das Micro-Label in der App. */
+.eyebrow {
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--color-ink-faint);
+}
+
+/* Der Rahmen, den in der App jede Fläche trägt: eine Haarlinie, sonst nichts.
+   Keine Schatten, keine Verläufe — Erhebung entsteht durch Farbe. */
+.hairline {
+  border: 1px solid var(--color-hairline);
+}
+
+.glow-accent {
+  box-shadow: 0 0 0 1px var(--color-accent-line), 0 0 24px rgba(63, 191, 127, 0.14);
+}
+
+@keyframes tile-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes pulse-dot {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+
+@keyframes sweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+
+/* Der Cursor über einem Tile sagt, was es kann. */
+.cursor-grab-tile {
+  cursor: grab;
+}
+.cursor-grab-tile:active {
+  cursor: grabbing;
+}

@@ -1,0 +1,17 @@
+# Abhängigkeiten
+node_modules/
+
+# Build: .next ist Nexts Arbeitsverzeichnis, out der statische Export, den
+# der Workflow nach GitHub Pages hochlädt.
+.next/
+out/
+
+# Von Next bzw. tsc erzeugt
+next-env.d.ts
+*.tsbuildinfo
+
+# Logs
+*.log
+npm-debug.log*
+
+.DS_Store

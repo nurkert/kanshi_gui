@@ -1,0 +1,146 @@
+name: Website
+
+# Builds the project site in website/ as a static export and publishes it on
+# GitHub Pages. Until now the site ran as a Next.js container behind a
+# reverse proxy on a private server; it never needed a server (every page was
+# prerendered), so it is served as plain files from here on.
+#
+# One-time setup this workflow cannot do for itself:
+# Settings → Pages → Build and deployment → Source: "GitHub Actions".
+# Without it, the "Read the Pages settings" step fails.
+on:
+  push:
+    branches: [main]
+    # pubspec.yaml is listed because the site prints the app version and
+    # reads it from there at build time: a version bump has to redeploy the
+    # site even when nothing under website/ changed.
+    paths:
+      - 'website/**'
+      - 'pubspec.yaml'
+      - '.github/workflows/pages.yml'
+  # Once a week, so a change to the imprint (which is fetched while building,
+  # see IMPRINT_URL below) reaches the site without a commit here.
+  schedule:
+    - cron: '23 5 * * 1'
+  workflow_dispatch:
+
+# The default token can do nothing but read the repository. `pages: write`
+# and `id-token: write` are what actions/deploy-pages needs: the first to
+# create the deployment, the second to prove to Pages that the artifact comes
+# from this repository's workflow.
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# One deployment at a time. A run that is already deploying is allowed to
+# finish rather than being cancelled half-way; runs that queue up behind it
+# are collapsed by GitHub to the newest one, which is the only one that
+# matters.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build the static site
+    runs-on: ubuntu-latest
+    steps:
+      # The whole repository, not just website/: the build reads
+      # ../pubspec.yaml for the version number.
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+
+      # Where the site will live. For a project page that is
+      # https://nurkert.github.io/kanshi_gui with base path /kanshi_gui; with
+      # a custom domain set in the Pages settings it is that domain with an
+      # empty base path. Taking both from here means switching between the
+      # two is a repository setting and not a code change.
+      - name: Read the Pages settings
+        id: pages
+        uses: actions/configure-pages@v6
+
+      # `npm ci` installs exactly what package-lock.json says and fails if
+      # package.json disagrees with it, instead of quietly resolving
+      # something newer.
+      - name: Install dependencies
+        working-directory: website
+        run: npm ci
+
+      # `next build` type-checks too, but only after compiling. Running tsc
+      # first fails in seconds and names the file.
+      - name: Typecheck
+        working-directory: website
+        run: npm run typecheck
+
+      - name: Build
+        working-directory: website
+        env:
+          PAGES_BASE_PATH: ${{ steps.pages.outputs.base_path }}
+          SITE_URL: ${{ steps.pages.outputs.base_url }}
+          NEXT_TELEMETRY_DISABLED: '1'
+          # The imprint is not in the repository: it is read from the owner's
+          # own site while building, so personal details live in one place
+          # and a fork does not publish somebody else's. A fork sets the
+          # repository variable IMPRINT_URL, or its /impressum says that none
+          # is set. With a URL that does not answer, the build fails rather
+          # than publish a site without an imprint.
+          IMPRINT_URL: ${{ github.repository == 'nurkert/kanshi_gui' && 'https://nurkert.de/impressum' || vars.IMPRINT_URL }}
+        run: npm run build
+
+      # A link that ignores the base path builds without complaint and is a
+      # 404 only once it is online. This looks for exactly that in the
+      # generated HTML: a root-absolute href or src that does not start with
+      # the base path. With an empty base path (custom domain) every such
+      # link is correct by definition and nothing can be checked.
+      - name: Check the export
+        working-directory: website/out
+        env:
+          BASE_PATH: ${{ steps.pages.outputs.base_path }}
+        run: |
+          for f in index.html impressum/index.html datenschutz/index.html \
+                   404.html robots.txt sitemap.xml manifest.webmanifest .nojekyll; do
+            test -f "$f" || { echo "::error::missing in export: $f"; exit 1; }
+          done
+          if [ -n "$BASE_PATH" ]; then
+            stray=$(grep -rhoE '(href|src)="/[^"]*"' --include='*.html' . \
+              | grep -vE "=\"${BASE_PATH}/" | sort -u || true)
+            if [ -n "$stray" ]; then
+              echo "::error::links that ignore the base path ${BASE_PATH}:"
+              echo "$stray"
+              exit 1
+            fi
+          fi
+
+      # .nojekyll comes from website/public and tells Pages not to run the
+      # files through Jekyll, which would drop the _next/ directory because
+      # of its underscore. A deployment from an artifact does not run Jekyll
+      # in the first place; the file is there so that the same out/ directory
+      # also works when someone publishes it from a branch. The action leaves
+      # dotfiles out unless asked.
+      - name: Upload the site
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: website/out
+          include-hidden-files: true
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    # The environment is what the Pages settings show as "github-pages"; its
+    # URL is the link GitHub puts next to the run.
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v5
