@@ -1,5 +1,94 @@
 # Changelog
 
+## 2.5.0
+
+kanshi_gui is in maintenance mode from this release on: it keeps getting
+fixes, and new work on screens under sway happens in
+[Sway Things](https://sway-things.org). This release brings what was learned
+there back here. On Hyprland, niri, Wayfire and other wlroots compositors
+kanshi_gui remains the tool. On sway, Advanced says so in one quiet line.
+
+### Added
+
+- **Packages for every distribution.** Each release now carries a `.deb`, an
+  `.rpm` (Fedora, openSUSE), an AppImage and a `.tar.gz` with an install
+  script, for x86_64 and arm64, with a `SHA256SUMS` file. A `Makefile` builds
+  and installs from source: `make && sudo make install`. The `.deb` keeps
+  its name, so the APT repository goes on as before. The AppImage copies the
+  workspace helper and the mirror launcher out to `~/.local/bin` with
+  `--install-helpers`, because kanshi runs those from its config while the
+  app is closed. Asked for in #27.
+
+- **A screen alone comes back on.** A docked setup that switches the laptop
+  panel off left it off when the dock went: no profile matched the panel on
+  its own, so kanshi did nothing, and the session had no screen. The config
+  now ends with a fallback profile for every screen of your setups that has
+  no single-screen setup of its own, which switches it on when it is the only
+  one connected. On by default, on every compositor; Advanced → Unknown
+  desks.
+
+- **A new screen asks once.** On sway, with the helper installed: plug a
+  screen you have not set up into a desk you have, and one notification
+  asks whether it shows the same picture or extends the desktop. The answer
+  becomes a setup of its own in the kanshi config, so the next time kanshi
+  applies it without asking — the mirror is started the way the app starts
+  one, out of the pointer's reach. Nothing changes without an answer, the
+  question is asked once per plug-in, and the app's own window takes over
+  while it is open. If kanshi cannot apply the new setup, the file goes back
+  to what it was. Needs `notify-send` with action buttons, `wl-mirror` and
+  `kanshictl`. On by default; Advanced → Unknown desks.
+
+- **The config says what the workspaces come to.** Each profile carries
+  plain comment lines above the line that places them:
+
+      # Workspaces 1 to 9: round robin, left to right
+      #   1 4 7 on "eDP-1"
+      #   2 5 8 on "Samsung Electric Company S34J55x H4LR500240"
+
+### Changed
+
+- **With the helper on, one line places the workspaces.** A profile used to
+  carry nine `exec swaymsg workspace N output …` lines and the helper line
+  beside them. It now carries `exec kanshi-gui-workspaced --from-kanshi`
+  alone, and the helper does it the way Sway Things does:
+  - Each workspace is declared with its own screen first and the others
+    after it, for the screens that are on. One whose screen goes away moves
+    to the next and comes back when the screen returns.
+  - Only workspaces that are open and stand elsewhere are moved, in one
+    message to sway. Every screen is handed back the workspace it showed,
+    the focus goes back to where it was, and a screen that sway left showing
+    another screen's empty workspace switches to one of its own. The old
+    walk focused all nine numbers in turn, which created and destroyed
+    workspaces nobody had open.
+  - sway keeps the first screens it was told for a workspace until it reads
+    its config again, so the desk a session started at went on deciding
+    where a workspace opened at every desk after it. The helper notes what
+    it told sway, and reloads sway when an older declaration would lead a
+    workspace to the wrong screen — then has kanshi put the screens back. At
+    most three times a minute, only where `kanshictl` is there to put the
+    screens back, and `"workspaceReloadsSway": false` in
+    `~/.config/kanshi-gui/settings.json` switches it off. A reload runs the
+    `exec_always` lines of your sway config again.
+  - The app asks the helper for a pass (`--once --move`) instead of placing
+    the workspaces itself beside it.
+
+  A config written by an earlier version keeps working as it did until the
+  app has saved it once; the helper recognises the old lines and keeps to
+  them. Without the helper nothing changes: the nine lines stay.
+
+### Fixed
+
+- **On compositors other than sway, a second save dropped what the app
+  notes about your screens.** The `# kanshi_gui:port` and `# kanshi_gui:edid`
+  lines of a profile with no `exec` line after them were written by the
+  first save and lost at the next, and with them the link between a screen
+  and its connector across ports.
+
+- **Without the helper, each profile named only its own screens for a
+  workspace** once the config existed, although the lists are meant to span
+  every setup. That is the shape sway keeps for the whole session after the
+  first dock.
+
 ## 2.4.1
 
 ### Fixed
