@@ -18,6 +18,14 @@ concurrency:
 permissions:
   contents: read
 
+# The Flutter release everything is built and tested with. It used to be
+# "whatever stable is today", which made a release depend on a Flutter the
+# code had never met: 3.50 deprecated the import of package:flutter/material.dart
+# and `flutter analyze --fatal-infos` went red on code nobody had touched.
+# Raise it deliberately, together with whatever the new release asks for.
+env:
+  FLUTTER_VERSION: '3.47.2'
+
 jobs:
   analyze-and-test:
     name: Analyze and test
@@ -32,6 +40,7 @@ jobs:
         uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           cache: true
 
       - name: Flutter version
@@ -120,7 +129,7 @@ jobs:
 
       - name: Install Flutter
         run: |
-          git clone --depth 1 https://github.com/flutter/flutter.git -b stable "$HOME/flutter"
+          git clone --depth 1 https://github.com/flutter/flutter.git -b "$FLUTTER_VERSION" "$HOME/flutter"
           echo "$HOME/flutter/bin" >> "$GITHUB_PATH"
           "$HOME/flutter/bin/flutter" --version
           "$HOME/flutter/bin/flutter" config --enable-linux-desktop
