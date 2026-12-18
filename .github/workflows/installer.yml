@@ -1,0 +1,50 @@
+name: Installer
+
+# install.sh for real: in a container of each distribution it knows, install
+# the newest release, start the helper, install again, uninstall. ci.yml runs
+# the offline half of scripts/check_install.sh on every push; this half needs
+# the network and a published release, so it runs when the installer changes,
+# once a week (distributions move), and by hand.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'install.sh'
+      - 'scripts/check_install.sh'
+      - '.github/workflows/installer.yml'
+  pull_request:
+    paths:
+      - 'install.sh'
+      - 'scripts/check_install.sh'
+      - '.github/workflows/installer.yml'
+  schedule:
+    - cron: '41 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    name: ${{ matrix.image }}${{ matrix.method && format(' ({0})', matrix.method) || '' }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: debian:stable-slim
+          - image: ubuntu:24.04
+          - image: ubuntu:20.04
+          - image: fedora:latest
+          - image: opensuse/tumbleweed
+          - image: archlinux:latest
+          # The archive, the way a distribution without a package gets it.
+          - image: debian:stable-slim
+            method: tarball
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Install, start, install again, uninstall
+        env:
+          CHECK_METHOD: ${{ matrix.method }}
+        run: scripts/check_install.sh --container "${{ matrix.image }}"

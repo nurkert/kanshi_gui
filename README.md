@@ -58,11 +58,24 @@ Currently, _kanshi_gui does not claim to map all functionalities of kanshi_ in a
 
 Every release on the [releases page](https://github.com/nurkert/kanshi_gui/releases/latest) carries the same build in four shapes, for x86_64 and arm64, plus a `SHA256SUMS` file (`sha256sum -c SHA256SUMS --ignore-missing` checks what you downloaded). They are built against glibc 2.31, so they run on Debian 11 / Ubuntu 20.04 and anything newer. All of them need **kanshi** and GTK 3 at run time; **sway**, **wl-mirror** and **wlr-randr** are optional.
 
-1. **Debian, Ubuntu and derivatives** — the APT repository, which also brings later versions with your regular updates:
+**One command, on any distribution:**
 ```bash
-curl -fsSL https://apt.nurkert.de/install/kanshi-gui | sudo sh
+curl -fsSL https://nurkert.github.io/kanshi_gui/install | sh
 ```
-   Or a single `.deb` from the releases page: `sudo apt install ./kanshi-gui_*_amd64.deb`. Remove it with `sudo apt remove kanshi-gui` — the **package** name has a hyphen.
+It finds your distribution and installs the newest release the way that distribution does it: `apt` on Debian, Ubuntu and derivatives (and it registers the APT repository `apt.nurkert.de`, so later versions come with your regular updates), `dnf` on Fedora, `zypper` on openSUSE, a `pacman` package built from the release's `PKGBUILD` on Arch, and the release archive into `~/.local` anywhere else. It shows every step and asks before it changes anything, checks every download against `SHA256SUMS`, and calls `sudo` only for the package step. Options go after `sh -s --`:
+```bash
+curl -fsSL https://nurkert.github.io/kanshi_gui/install | sh -s -- --dry-run     # only show what it would do
+curl -fsSL https://nurkert.github.io/kanshi_gui/install | sh -s -- --uninstall   # remove it again
+```
+`--yes` answers its one question (needed without a terminal), `--version 2.5.0+64` picks a release, `--method apt|rpm|pkgbuild|tarball` and `--prefix DIR` overrule what it detected. To read it first: [`install.sh`](install.sh) is the same file, byte for byte.
+
+**By hand**, the same files:
+
+1. **Debian, Ubuntu and derivatives** — a `.deb` from the releases page:
+```bash
+sudo apt install ./kanshi-gui_*_amd64.deb
+```
+   Remove it with `sudo apt remove kanshi-gui` — the **package** name has a hyphen. The older `curl -fsSL https://apt.nurkert.de/install/kanshi-gui | sudo sh` still works and only sets up the APT repository.
 
 2. **Fedora, openSUSE and other rpm distributions** — the `.rpm` from the releases page:
 ```bash

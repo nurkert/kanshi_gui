@@ -79,14 +79,18 @@ jobs:
 
       - name: shellcheck
         run: |
-          shellcheck scripts/*.sh
+          shellcheck scripts/*.sh install.sh
           shellcheck --shell=sh packaging/tarball/install.sh packaging/tarball/uninstall.sh packaging/appimage/AppRun
 
       - name: POSIX sh syntax
         run: |
-          for f in packaging/tarball/install.sh packaging/tarball/uninstall.sh packaging/appimage/AppRun; do
+          for f in packaging/tarball/install.sh packaging/tarball/uninstall.sh packaging/appimage/AppRun install.sh; do
             dash -n "$f"
           done
+      # The one-command installer against a made-up release and made-up
+      # systems: no network, nothing installed.
+      - name: Installer, offline
+        run: scripts/check_install.sh
 
   # Builds every package format exactly the way release.yml does — same
   # container, same dependency script, same package.sh call — on every push.

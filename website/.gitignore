@@ -6,6 +6,10 @@ node_modules/
 .next/
 out/
 
+# Kopien von ../install.sh, die scripts/copy-install.mjs vor jedem Bau anlegt
+public/install
+public/install.sh
+
 # Von Next bzw. tsc erzeugt
 next-env.d.ts
 *.tsbuildinfo

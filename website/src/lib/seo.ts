@@ -1,5 +1,5 @@
 import {
-  APT_INSTALL,
+  INSTALL,
   GITHUB,
   LICENSE,
   RELEASES,
@@ -90,13 +90,16 @@ export const FAQ: {
   {
     q: 'How do I install kanshi_gui on Debian, Ubuntu, Fedora or openSUSE?',
     a:
-      `On Debian and Ubuntu, run ${APT_INSTALL}. ` +
-      'That registers apt.nurkert.de as a package source and installs the ' +
-      'kanshi-gui package, so later versions arrive with your regular system ' +
-      'updates. For everything else, the latest GitHub release carries a ' +
-      '.deb, an .rpm for Fedora and openSUSE, an AppImage and a .tar.gz with ' +
-      'an install script, each for x86_64 and arm64. With the Flutter SDK ' +
-      'you can also build it from source: make && sudo make install.',
+      `On any of them, run ${INSTALL}. ` +
+      'The script finds your distribution, shows every step and asks before ' +
+      'it changes anything. On Debian and Ubuntu it installs the .deb and ' +
+      'registers apt.nurkert.de as a package source, so later versions ' +
+      'arrive with your regular system updates; on Fedora and openSUSE it ' +
+      'installs the .rpm, on Arch it builds a pacman package, and anywhere ' +
+      'else it unpacks the release archive into ~/.local. You can also take ' +
+      'the files yourself: the latest GitHub release carries a .deb, an ' +
+      '.rpm, an AppImage and a .tar.gz, each for x86_64 and arm64. With the ' +
+      'Flutter SDK you can build it from source: make && sudo make install.',
     links: [{ label: 'Latest release on GitHub', href: RELEASES }],
   },
   {

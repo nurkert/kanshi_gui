@@ -4,7 +4,9 @@
   "private": true,
   "description": "One-Pager für kanshi_gui, als statischer Export für GitHub Pages",
   "scripts": {
+    "predev": "node scripts/copy-install.mjs",
     "dev": "next dev",
+    "prebuild": "node scripts/copy-install.mjs",
     "build": "next build",
     "typecheck": "tsc --noEmit"
   },

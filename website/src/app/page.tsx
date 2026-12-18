@@ -14,7 +14,7 @@ import {
   MATRIX,
   STATUS,
 } from '@/lib/content'
-import { APT_INSTALL, GITHUB, KANSHI, VERSION } from '@/lib/meta'
+import { GITHUB, INSTALL, KANSHI, VERSION } from '@/lib/meta'
 
 // Was die Seite über die App sagt, steht in src/lib/content.ts. Diese Datei
 // legt nur fest, wo es steht und wie es aussieht.
@@ -109,7 +109,7 @@ export default function Home() {
               </p>
 
               <div className="mt-8 flex flex-col gap-3 sm:flex-row sm:items-stretch">
-                <CopyCommand command={APT_INSTALL} className="min-w-0 flex-1" />
+                <CopyCommand command={INSTALL} className="min-w-0 flex-1" />
                 <a
                   href={GITHUB}
                   rel="noreferrer noopener"
@@ -121,13 +121,12 @@ export default function Home() {
                   Source
                 </a>
               </div>
-              {/* Der Befehl oben gilt für Debian und Ubuntu. Wer etwas
-                  anderes fährt, soll das hier erfahren und nicht erst nach
-                  einem fehlgeschlagenen curl. */}
+              {/* Ein Befehl für jede Distribution. Was er tut und die Wege
+                  von Hand stehen weiter unten. */}
               <p className="mt-3 text-[12.5px] text-ink-faint">
-                That is the Debian and Ubuntu route.{' '}
+                Works on any distribution, shows every step and asks first.{' '}
                 <a href="#install" className={`text-ink-soft ${UNDERLINE}`}>
-                  rpm, AppImage, tarball and source
+                  What it does, and the packages by hand
                 </a>{' '}
                 are further down.
               </p>
@@ -336,10 +335,11 @@ export default function Home() {
                 <div className="mt-8 flex items-start gap-3 border border-hairline bg-canvas p-4">
                   <IconTerminal className="mt-0.5 h-[18px] w-[18px] shrink-0 text-accent" />
                   <p className="text-[13px] leading-[1.6] text-ink-soft">
-                    The APT route is the one that keeps updating by itself.
-                    Everything else comes from the latest GitHub release, built
-                    for x86_64 and arm64; for a newer version, fetch the newer
-                    file.
+                    On Debian and Ubuntu the one command also registers the
+                    APT repository, so the app keeps updating by itself.
+                    Everywhere else it installs the latest GitHub release,
+                    built for x86_64 and arm64; for a newer version, run it
+                    again.
                   </p>
                 </div>
               </div>
@@ -361,7 +361,7 @@ export default function Home() {
               </span>
             </h2>
             <div className="mx-auto mt-9 max-w-2xl text-left">
-              <CopyCommand command={APT_INSTALL} />
+              <CopyCommand command={INSTALL} />
             </div>
             <div className="mt-5 flex flex-wrap items-center justify-center gap-x-7 gap-y-3">
               <a

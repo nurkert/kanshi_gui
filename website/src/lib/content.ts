@@ -15,7 +15,9 @@ import {
   IconTerminal,
 } from '@/components/icons'
 import {
-  APT_INSTALL,
+  INSTALL,
+  INSTALL_SCRIPT,
+  INSTALL_SOURCE,
   GITHUB,
   RELEASES,
   SWAY_THINGS,
@@ -259,16 +261,47 @@ const LATEST_RELEASE: TextLink = { label: 'Latest release on GitHub', href: RELE
  */
 export const INSTALL_ROUTES: InstallRoute[] = [
   {
+    key: 'any',
+    label: 'One command',
+    note:
+      'Finds your distribution and installs the newest release the way that ' +
+      'distribution does it: apt on Debian and Ubuntu, dnf on Fedora, ' +
+      'zypper on openSUSE, a pacman package on Arch, and the release ' +
+      'archive into ~/.local anywhere else. It shows every step and asks ' +
+      'before it changes anything.',
+    steps: [
+      { command: INSTALL },
+      {
+        caption: 'See what it would do, without doing it',
+        command: `${INSTALL} -s -- --dry-run`,
+      },
+      {
+        caption: 'Remove it again',
+        command: `${INSTALL} -s -- --uninstall`,
+      },
+    ],
+    after:
+      'Every download is checked against the SHA256SUMS of the release. ' +
+      'sudo is only called for the package step, after everything is ' +
+      'downloaded and checked. Then launch it with kanshi_gui — or from ' +
+      'your application menu.',
+    links: [
+      { label: 'Read the script', href: INSTALL_SCRIPT },
+      { label: 'Its source on GitHub', href: INSTALL_SOURCE },
+    ],
+  },
+  {
     key: 'apt',
     label: 'Debian / Ubuntu',
     note:
-      'Registers apt.nurkert.de as a package source, so kanshi_gui updates ' +
-      'with the rest of the system instead of needing you to remember it.',
-    steps: [{ command: APT_INSTALL }],
+      'By hand: a .deb for x86_64 and arm64 from the latest release. The ' +
+      'one command above installs the same file and also registers ' +
+      'apt.nurkert.de as a package source, so kanshi_gui updates with the ' +
+      'rest of the system.',
+    steps: [{ command: 'sudo apt install ./kanshi-gui_*_amd64.deb' }],
     after:
-      'Then launch it with kanshi_gui — or from your application menu. If ' +
-      'you want the package without the extra apt source, every release ' +
-      'also carries a plain .deb for x86_64 and arm64.',
+      'On an arm64 machine the file says arm64 where this command says ' +
+      'amd64.',
     links: [LATEST_RELEASE],
   },
   {

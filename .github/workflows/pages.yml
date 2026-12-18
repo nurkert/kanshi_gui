@@ -17,6 +17,8 @@ on:
     paths:
       - 'website/**'
       - 'pubspec.yaml'
+      # The site serves install.sh as /install and /install.sh.
+      - 'install.sh'
       - '.github/workflows/pages.yml'
   # Once a week, so a change to the imprint (which is fetched while building,
   # see IMPRINT_URL below) reaches the site without a commit here.
@@ -106,8 +108,14 @@ jobs:
           BASE_PATH: ${{ steps.pages.outputs.base_path }}
         run: |
           for f in index.html impressum/index.html datenschutz/index.html \
-                   404.html robots.txt sitemap.xml manifest.webmanifest .nojekyll; do
+                   404.html robots.txt sitemap.xml manifest.webmanifest .nojekyll \
+                   install install.sh; do
             test -f "$f" || { echo "::error::missing in export: $f"; exit 1; }
+          done
+          # `curl …/install | sh` must run exactly the file in the repository
+          # that people are told to read.
+          for f in install install.sh; do
+            cmp "$GITHUB_WORKSPACE/install.sh" "$f" || { echo "::error::$f in the export is not install.sh"; exit 1; }
           done
           if [ -n "$BASE_PATH" ]; then
             stray=$(grep -rhoE '(href|src)="/[^"]*"' --include='*.html' . \

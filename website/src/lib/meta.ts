@@ -25,8 +25,14 @@ export const BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH ?? ''
 
 export const GITHUB = 'https://github.com/nurkert/kanshi_gui'
 export const RELEASES = `${GITHUB}/releases/latest`
-export const APT_INSTALL =
-  'curl -fsSL https://apt.nurkert.de/install/kanshi-gui | sudo sh'
+/**
+ * Der eine Befehl für jede Distribution. Das Skript ist ../install.sh aus der
+ * Wurzel des Repositorys; scripts/copy-install.mjs legt es vor dem Bauen als
+ * /install und /install.sh in den Export.
+ */
+export const INSTALL = `curl -fsSL ${SITE}/install | sh`
+export const INSTALL_SCRIPT = `${SITE}/install.sh`
+export const INSTALL_SOURCE = `${GITHUB}/blob/main/install.sh`
 export const KANSHI = 'https://sr.ht/~emersion/kanshi/'
 export const LICENSE = `${GITHUB}/blob/main/LICENSE`
 
